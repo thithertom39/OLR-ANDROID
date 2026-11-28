@@ -50,6 +50,10 @@ public class LauncherActivity extends AppCompatActivity {
     // Keep the tablet-tested fixes available without a pasted command line.
     private static final String NORMAL_LAUNCH_ARGS =
             "-xclsx -gles_shadow_detach -gles_stream_upload -gles_uniform_batch";
+    private static final String NATIVE_R2_LAUNCH_ARGS =
+            "-gles_light_occq_late -gles_shadow_static_cache -gles_lod_dedicated_stream "
+            + "-gles_light_occq_queued -gles_prune_empty_texture_stages -gles_detail_group_bounds "
+            + "-gles_fenced_vertex_stream";
     private static final String DIAGNOSTIC_LAUNCH_ARGS =
             "-gles_shadow_audit -gles_spot_shadow_audit -gles_spot_writer_audit -gles_perf";
     private static final String[] PROFILE_FLAGS = {
@@ -648,12 +652,14 @@ public class LauncherActivity extends AppCompatActivity {
         return false;
     }
 
-    private static String buildProfileArguments(String customArgs, boolean diagnostic) {
+    private static String buildProfileArguments(String customArgs, boolean diagnostic, boolean nativeBackend) {
         String raw = customArgs == null ? "" : customArgs;
         StringBuilder custom = new StringBuilder();
         java.util.Set<String> legacyDiagnostics = new java.util.LinkedHashSet<>();
         java.util.regex.Matcher matcher = java.util.regex.Pattern
                 .compile("([^\"\\s]+|\"[^\"]*\")").matcher(raw);
+        java.util.List<String> nativeFlags = nativeBackend
+                ? java.util.Arrays.asList(NATIVE_R2_LAUNCH_ARGS.split(" ")) : java.util.Collections.emptyList();
         int copiedThrough = 0;
         while (matcher.find()) {
             String token = matcher.group();
@@ -662,7 +668,7 @@ public class LauncherActivity extends AppCompatActivity {
             }
             boolean legacyDiagnostic = isLegacyDiagnosticFlag(token);
             if (legacyDiagnostic && diagnostic) legacyDiagnostics.add(token);
-            if (isProfileFlag(token) || isRejectedFlag(token) || legacyDiagnostic) {
+            if (isProfileFlag(token) || nativeFlags.contains(token) || isRejectedFlag(token) || legacyDiagnostic) {
                 custom.append(raw, copiedThrough, matcher.start());
                 copiedThrough = matcher.end();
             }
@@ -671,7 +677,8 @@ public class LauncherActivity extends AppCompatActivity {
         String extra = custom.toString().trim();
         StringBuilder legacyArgs = new StringBuilder();
         for (String flag : legacyDiagnostics) legacyArgs.append(" ").append(flag);
-        return NORMAL_LAUNCH_ARGS + (diagnostic ? " " + DIAGNOSTIC_LAUNCH_ARGS : "")
+        return NORMAL_LAUNCH_ARGS + (nativeBackend ? " " + NATIVE_R2_LAUNCH_ARGS : "")
+                + (diagnostic ? " " + DIAGNOSTIC_LAUNCH_ARGS : "")
                 + legacyArgs
                 + (extra.isEmpty() ? "" : " " + extra);
     }
@@ -685,6 +692,7 @@ public class LauncherActivity extends AppCompatActivity {
 
     private void showLaunchProfileDetails() {
         String message = "Normal includes the tested shadow, stream upload and uniform fixes. "
+                + "Native OpenGL ES also enables the verified R2 optimizations. "
                 + "Diagnostic adds bounded shadow audits and periodic performance logs.\n\n"
                 + "Your additional arguments are retained. Known profile flags are supplied once by the selected profile; "
                 + "saved audit flags are paused in Normal and enabled in Diagnostic. "
@@ -693,7 +701,8 @@ public class LauncherActivity extends AppCompatActivity {
                 + "shadow dumps are not added to new configurations.\n\n"
                 + "The rejected state rebind, stream orphan and stream sync experiments stay paused in both profiles.\n\n"
                 + "Effective profile arguments:\n"
-                + buildProfileArguments(mEditCustomArgs.getText().toString(), isDiagnosticProfile());
+                + buildProfileArguments(mEditCustomArgs.getText().toString(), isDiagnosticProfile(),
+                        "native".equals(selectedRenderBackend()));
         AlertDialog.Builder dialog = new AlertDialog.Builder(this)
                 .setTitle("Launch profile")
                 .setMessage(message)
@@ -928,14 +937,16 @@ public class LauncherActivity extends AppCompatActivity {
         return ready;
     }
 
+    private String selectedRenderBackend() {
+        Object selected = mSpinnerRenderBackend == null ? null : mSpinnerRenderBackend.getSelectedItem();
+        return selected instanceof RenderBackendItem ? ((RenderBackendItem) selected).id : "native";
+    }
+
     private void launchGame(boolean isNewGame) {
         if (!checkGamePathStatus()) return;
         savePreferences();
 
-        String renderBackend = "native";
-        if (mSpinnerRenderBackend != null && mSpinnerRenderBackend.getSelectedItem() instanceof RenderBackendItem) {
-            renderBackend = ((RenderBackendItem) mSpinnerRenderBackend.getSelectedItem()).id;
-        }
+        String renderBackend = selectedRenderBackend();
         if (RenderBackendConfig.PROCESS.requiresRestart(renderBackend)) {
             new AlertDialog.Builder(this)
                 .setTitle("Restart required")
@@ -989,7 +1000,7 @@ public class LauncherActivity extends AppCompatActivity {
         }
 
         argsBuilder.append(buildProfileArguments(mEditCustomArgs.getText().toString(),
-                isDiagnosticProfile())).append(" ");
+                isDiagnosticProfile(), "native".equals(renderBackend))).append(" ");
 
         if (!pathStr.isEmpty()) {
             argsBuilder.append("-game_path \"").append(pathStr).append("\" ");
