@@ -275,25 +275,57 @@ void CInput::TouchUpdate()
             if (!uiFinger && ir && ir->IR_OnTouchPosition(touch.x, touch.y, false))
             {
                 uiFinger = finger;
+                uiTouchReceiver = ir;
+                uiTouchStartX = touch.x;
+                uiTouchStartY = touch.y;
+                uiTouchMoved = false;
+                uiTouchContextClick = false;
                 SetCurrentInputType(KeyboardMouse);
                 ir->IR_OnMousePress(MOUSE_1);
+            }
+            else if (uiFinger && *uiFinger != finger && uiFinger->first == finger.first &&
+                     ir && ir == uiTouchReceiver && !uiTouchMoved && !uiTouchContextClick &&
+                     ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+            {
+                // Hold a finger on an item and tap with a second finger.
+                // End the existing left press first, then send one right click
+                // at the first finger's position. Never start a drag with it.
+                uiTouchContextClick = true;
+                ir->IR_OnMouseRelease(MOUSE_1);
+                if (CurrentIR() == ir && ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+                {
+                    ir->IR_OnMousePress(MOUSE_2);
+                    if (CurrentIR() == ir && ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+                        ir->IR_OnMouseRelease(MOUSE_2);
+                }
             }
         }
         else if (uiFinger == finger)
         {
             if (touch.type == SDL_FINGERUP)
             {
+                const bool releaseLeft = !uiTouchContextClick;
                 uiFinger.reset();
-                if (ir && ir->IR_OnTouchPosition(touch.x, touch.y, false))
+                uiTouchReceiver = nullptr;
+                uiTouchContextClick = false;
+                uiTouchMoved = false;
+                if (releaseLeft && ir && ir->IR_OnTouchPosition(touch.x, touch.y, false))
                     ir->IR_OnMouseRelease(MOUSE_1);
             }
-            else if (ir)
+            else if (ir && ir == uiTouchReceiver && !uiTouchContextClick)
             {
-                ir->IR_OnTouchPosition(touch.x, touch.y, true);
+                // Ignore a few pixels of finger jitter as drag input. The
+                // absolute cursor still follows the finger without a delay.
+                const float dx = touch.x - uiTouchStartX;
+                const float dy = touch.y - uiTouchStartY;
+                if (dx * dx / (0.004f * 0.004f) + dy * dy / (0.007f * 0.007f) > 1.0f)
+                    uiTouchMoved = true;
+                ir->IR_OnTouchPosition(touch.x, touch.y, uiTouchMoved);
             }
         }
     }
 }
+
 #endif
 
 void CInput::KeyUpdate()
@@ -642,7 +674,7 @@ bool CInput::iGetAsyncKeyState(const int key)
     if (key > MOUSE_INVALID && key < MOUSE_MAX)
     {
 #ifdef XR_PLATFORM_ANDROID
-        if (key == MOUSE_1 && uiFinger)
+        if (key == MOUSE_1 && uiFinger && !uiTouchContextClick)
             return true;
 #endif
         const int idx = key - (MOUSE_INVALID + 1);
@@ -836,6 +868,9 @@ void CInput::OnAppDeactivate(void)
     mouseState.reset();
 #ifdef XR_PLATFORM_ANDROID
     uiFinger.reset();
+    uiTouchReceiver = nullptr;
+    uiTouchMoved = false;
+    uiTouchContextClick = false;
     SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
 #endif
     keyboardState.reset();
