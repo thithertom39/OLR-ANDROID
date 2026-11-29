@@ -44,6 +44,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            engine/android/**/*.gradle
+            engine/android/gradle/wrapper/gradle-wrapper.properties
+            engine/HANDOFF/vendor.init.gradle
+            .github/gradle-central-mirror.init.gradle
 
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
@@ -60,6 +66,29 @@ jobs:
             'build-tools;34.0.0' \
             'ndk;27.0.12077973' \
             'cmake;3.22.1'
+
+      - name: Set up native compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ccache || { sudo apt-get update -qq; sudo apt-get install -y ccache; }
+          echo "CCACHE_DIR=$HOME/.cache/olr-ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+
+      - name: Restore native compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/olr-ccache
+          key: olr-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk27-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            olr-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk27-
+
+      - name: Configure native compiler cache
+        run: |
+          ccache --max-size=2G
+          ccache --zero-stats
 
       # The existing repository snapshot contains libvorbis' top-level files,
       # but its required lib/ subtree was not committed. Recover that subtree
@@ -163,6 +192,10 @@ jobs:
           test -n "$native_dir"
           "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --build "$native_dir" --parallel 2
           ./gradlew "${args[@]}"
+
+      - name: Report native compiler cache statistics
+        if: always()
+        run: ccache --show-stats
 
       - name: Verify and name APK
         shell: bash
