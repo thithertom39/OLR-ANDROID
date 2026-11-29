@@ -13,6 +13,7 @@ on:
         default: false
   pull_request:
     paths:
+      - 'engine/android/app/src/main/java/org/openxray/**'
       - '.github/workflows/android-apk.yml'
       - 'docs/ANDROID_CLOUD_BUILD.md'
       - 'engine/src/xrGame/Level_start.cpp'
@@ -43,6 +44,12 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            engine/android/**/*.gradle
+            engine/android/gradle/wrapper/gradle-wrapper.properties
+            engine/HANDOFF/vendor.init.gradle
+            .github/gradle-central-mirror.init.gradle
 
       - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4
@@ -52,13 +59,41 @@ jobs:
         run: |
           set -euo pipefail
           command -v sdkmanager
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager --install \
-            'platform-tools' \
-            'platforms;android-34' \
-            'build-tools;34.0.0' \
-            'ndk;27.0.12077973' \
-            'cmake;3.22.1'
+          packages=()
+          [[ -x "$ANDROID_HOME/platform-tools/adb" ]] || packages+=('platform-tools')
+          [[ -f "$ANDROID_HOME/platforms/android-34/android.jar" ]] || packages+=('platforms;android-34')
+          [[ -x "$ANDROID_HOME/build-tools/34.0.0/aapt2" ]] || packages+=('build-tools;34.0.0')
+          [[ -f "$ANDROID_HOME/ndk/27.0.12077973/source.properties" ]] || packages+=('ndk;27.0.12077973')
+          [[ -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]] || packages+=('cmake;3.22.1')
+          if (( ${#packages[@]} )); then
+            yes | sdkmanager --licenses >/dev/null || true
+            sdkmanager --install "${packages[@]}"
+          else
+            echo "All pinned Android build tools are already installed."
+          fi
+
+      - name: Set up native compiler cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ccache || { sudo apt-get update -qq; sudo apt-get install -y ccache; }
+          echo "CCACHE_DIR=$HOME/.cache/olr-ccache" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+
+      - name: Restore native compiler cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/olr-ccache
+          key: olr-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk27-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            olr-ccache-v1-${{ runner.os }}-${{ runner.arch }}-ndk27-
+
+      - name: Configure native compiler cache
+        run: |
+          ccache --max-size=2G
+          ccache --zero-stats
 
       # The existing repository snapshot contains libvorbis' top-level files,
       # but its required lib/ subtree was not committed. Recover that subtree
@@ -160,8 +195,13 @@ jobs:
           ./gradlew ':app:configureCMakeRelease[arm64-v8a]' "${args[@]:1}"
           native_dir=$(find app/.cxx/Release -name build.ninja -printf '%h\n' | head -1)
           test -n "$native_dir"
+          grep -E "^CMAKE_(C|CXX)_COMPILER_LAUNCHER:[^=]*=.*ccache" "$native_dir/CMakeCache.txt" || echo "::warning::CMake compiler launcher not detected; inspect ccache statistics."
           "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --build "$native_dir" --parallel 2
           ./gradlew "${args[@]}"
+
+      - name: Report native compiler cache statistics
+        if: always()
+        run: ccache --show-stats
 
       - name: Verify and name APK
         shell: bash

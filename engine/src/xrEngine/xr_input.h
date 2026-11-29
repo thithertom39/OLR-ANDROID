@@ -198,6 +198,11 @@ private:
     void MouseUpdate();
 #ifdef XR_PLATFORM_ANDROID
     std::optional<std::pair<SDL_TouchID, SDL_FingerID>> uiFinger;
+    IInputReceiver* uiTouchReceiver = nullptr;
+    float uiTouchStartX = 0.0f;
+    float uiTouchStartY = 0.0f;
+    bool uiTouchMoved = false;
+    bool uiTouchContextClick = false;
     void TouchUpdate();
 #endif
     void KeyUpdate();
