@@ -4,78 +4,87 @@
     android:layout_height="match_parent"
     android:background="@color/bg_dark">
 
-    <!-- Interactive Canvas View -->
+    <!-- Keep the full-screen control canvas and its normalized coordinates. -->
     <org.openxray.ControlLayoutEditorView
         android:id="@+id/editor_canvas"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <!-- Top Action Bar Overlay -->
+    <!-- Original OLR frame and button material are applied by LauncherSkin. -->
     <LinearLayout
+        android:id="@+id/editor_toolbar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_alignParentTop="true"
-        android:background="#DD121214"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="10dp"
+        android:layout_marginTop="6dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:paddingHorizontal="16dp"
-        android:paddingVertical="8dp">
+        android:paddingVertical="7dp">
 
         <LinearLayout
+            android:id="@+id/editor_toolbar_copy"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:layout_marginEnd="12dp"
             android:orientation="vertical">
 
             <TextView
+                android:id="@+id/editor_toolbar_title"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="CONTROLS LAYOUT EDITOR"
                 android:textColor="@color/amber_primary"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textStyle="bold"
-                android:letterSpacing="0.05" />
+                android:letterSpacing="0.025" />
 
             <TextView
+                android:id="@+id/editor_toolbar_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
                 android:text="Drag buttons or joystick to reposition. Tap Save when finished."
                 android:textColor="@color/text_muted"
-                android:textSize="11sp" />
+                android:textSize="12sp" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/btn_editor_reset"
+        <LinearLayout
+            android:id="@+id/editor_toolbar_actions"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:background="@drawable/btn_secondary"
-            android:text="RESET DEFAULTS"
-            android:textColor="@color/text_main"
-            android:textSize="11sp"
-            android:paddingHorizontal="12dp" />
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical|end"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btn_editor_cancel"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:background="@drawable/btn_secondary"
-            android:text="CANCEL"
-            android:textColor="@color/text_muted"
-            android:textSize="11sp"
-            android:paddingHorizontal="12dp" />
+            <Button
+                android:id="@+id/btn_editor_reset"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:text="RESET DEFAULTS"
+                android:textSize="12sp"
+                android:paddingHorizontal="12dp" />
 
-        <Button
-            android:id="@+id/btn_editor_save"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:background="@drawable/btn_launch"
-            android:text="✓ SAVE &amp; APPLY"
-            android:textColor="#000000"
-            android:textSize="12sp"
-            android:textStyle="bold"
-            android:paddingHorizontal="16dp" />
+            <Button
+                android:id="@+id/btn_editor_cancel"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:text="CANCEL"
+                android:textSize="12sp"
+                android:paddingHorizontal="12dp" />
+
+            <Button
+                android:id="@+id/btn_editor_save"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="SAVE &amp; APPLY"
+                android:textSize="12sp"
+                android:paddingHorizontal="14dp" />
+        </LinearLayout>
     </LinearLayout>
 
 </RelativeLayout>

@@ -1,0 +1,11 @@
+#include "common.h"
+#include "iostructs\p_lplanes.h"
+
+// Only the legacy alpha-only lights/lights_cone DDS uses this variant.
+// Keep its original mask and view-dependent fade. White is a neutral
+// candidate emission color; the source RGB contains no color information.
+float4 _main(v2p I)
+{
+    float4 t_base = tex2D(s_base, I.tc0);
+    return float4(1.0, 1.0, 1.0, t_base.a * I.c0.a);
+}

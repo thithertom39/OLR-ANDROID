@@ -111,6 +111,8 @@ public class LauncherActivity extends AppCompatActivity {
 
     private TextView mLabelTouchScale;
     private SeekBar mSeekTouchScale;
+    private TextView mLabelTouchSmoothing;
+    private SeekBar mSeekTouchSmoothing;
 
     private Button mBtnEditTouchLayout;
 
@@ -363,6 +365,8 @@ public class LauncherActivity extends AppCompatActivity {
 
         mLabelTouchScale = findViewById(R.id.label_touch_scale);
         mSeekTouchScale = findViewById(R.id.seek_touch_scale);
+        mLabelTouchSmoothing = findViewById(R.id.label_touch_smoothing);
+        mSeekTouchSmoothing = findViewById(R.id.seek_touch_smoothing);
 
         mBtnEditTouchLayout = findViewById(R.id.btn_edit_touch_layout);
 
@@ -412,6 +416,15 @@ public class LauncherActivity extends AppCompatActivity {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int val = Math.max(70, progress);
                 mLabelTouchScale.setText(String.format(Locale.US, "Button size: %d%%", val));
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+
+        mSeekTouchSmoothing.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                mLabelTouchSmoothing.setText(String.format(Locale.US, "Touch smoothing: %d%%", progress));
+                if (fromUser) mPrefs.edit().putInt("touch_smoothing", progress).apply();
             }
             @Override public void onStartTrackingTouch(SeekBar seekBar) {}
             @Override public void onStopTrackingTouch(SeekBar seekBar) {}
@@ -538,6 +551,10 @@ public class LauncherActivity extends AppCompatActivity {
         mSeekTouchScale.setProgress(scale);
         mLabelTouchScale.setText(String.format(Locale.US, "Button size: %d%%", scale));
 
+        int smoothing = Math.max(0, Math.min(100, mPrefs.getInt("touch_smoothing", 0)));
+        mSeekTouchSmoothing.setProgress(smoothing);
+        mLabelTouchSmoothing.setText(String.format(Locale.US, "Touch smoothing: %d%%", smoothing));
+
         int savedW = mPrefs.getInt("res_width", 0);
         int savedH = mPrefs.getInt("res_height", 0);
         int selectedIndex = 0;
@@ -583,6 +600,7 @@ public class LauncherActivity extends AppCompatActivity {
             .putInt("look_sens", Math.max(5, mSeekLookSens.getProgress()))
             .putInt("touch_opacity", Math.max(20, mSeekTouchOpacity.getProgress()))
             .putInt("touch_scale", Math.max(70, mSeekTouchScale.getProgress()))
+            .putInt("touch_smoothing", mSeekTouchSmoothing.getProgress())
             .apply();
 
         if (mSpinnerResolution != null && mSpinnerResolution.getSelectedItem() instanceof ResolutionItem) {
@@ -1026,6 +1044,7 @@ public class LauncherActivity extends AppCompatActivity {
         gameIntent.putExtra("extra_look_sensitivity", sens);
         gameIntent.putExtra("extra_touch_opacity", opacity);
         gameIntent.putExtra("extra_touch_scale", scale);
+        gameIntent.putExtra("extra_touch_smoothing", mSeekTouchSmoothing.getProgress());
 
         startActivity(gameIntent);
     }

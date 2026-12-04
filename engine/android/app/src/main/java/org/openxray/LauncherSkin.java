@@ -84,6 +84,84 @@ final class LauncherSkin {
         }
     }
 
+    /** Same OLR frame, typeface and DDS button material as the launcher. */
+    static void applyControlEditor(Activity activity) {
+        Resources res = activity.getResources();
+        Typeface body = ResourcesCompat.getFont(activity, R.font.launcher_stalker_menu);
+        Typeface heading = Build.VERSION.SDK_INT >= 28 ?
+                Typeface.create(body, 600, false) : Typeface.create(body, Typeface.BOLD);
+        LinearLayout toolbar = activity.findViewById(R.id.editor_toolbar);
+        LinearLayout copy = activity.findViewById(R.id.editor_toolbar_copy);
+        LinearLayout actions = activity.findViewById(R.id.editor_toolbar_actions);
+        Bitmap panel = BitmapFactory.decodeResource(res, R.drawable.launcher_panel_game_path_frame);
+        Bitmap compact = BitmapFactory.decodeResource(res, R.drawable.launcher_dds_btn_mm_e);
+        Bitmap topEdge = BitmapFactory.decodeResource(res, R.drawable.launcher_ui_frame_t);
+        Bitmap bottomEdge = BitmapFactory.decodeResource(res, R.drawable.launcher_ui_frame_b);
+        toolbar.setBackground(new DdsAtlasPanel(panel, res, 18, 18, 18, 18,
+                topEdge, bottomEdge));
+        toolbar.setPadding(dp(toolbar, 16), dp(toolbar, 7), dp(toolbar, 16), dp(toolbar, 7));
+
+        TextView title = activity.findViewById(R.id.editor_toolbar_title);
+        title.setTypeface(heading);
+        title.setIncludeFontPadding(false);
+        title.setTextColor(AMBER);
+        title.setLetterSpacing(.025f);
+        title.setShadowLayer(dp(title, 1), 0, dp(title, 1), 0xFF16120C);
+        TextView subtitle = activity.findViewById(R.id.editor_toolbar_subtitle);
+        subtitle.setTypeface(body);
+        subtitle.setIncludeFontPadding(false);
+        subtitle.setTextColor(0xFFD5CCBC);
+
+        int[] buttonIds = { R.id.btn_editor_reset, R.id.btn_editor_cancel, R.id.btn_editor_save };
+        for (int id : buttonIds) {
+            Button button = activity.findViewById(id);
+            applyMenuButton(button, heading, compact,
+                    id == R.id.btn_editor_save ? AMBER : 0xFFE7E4D8);
+        }
+
+        // Keep the canvas coordinate system unchanged: only the overlay
+        // reflows when a narrow screen cannot accommodate both columns.
+        android.content.res.Configuration config = res.getConfiguration();
+        if (config.screenWidthDp > 0 && (config.screenWidthDp < 550 ||
+                (config.fontScale > 1.25f && config.screenWidthDp < 720))) {
+            toolbar.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cp = (LinearLayout.LayoutParams) copy.getLayoutParams();
+            cp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            cp.weight = 0f;
+            cp.setMarginEnd(0);
+            copy.setLayoutParams(cp);
+            LinearLayout.LayoutParams ap = (LinearLayout.LayoutParams) actions.getLayoutParams();
+            ap.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            ap.topMargin = dp(toolbar, 4);
+            actions.setLayoutParams(ap);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            // Share available space instead of clipping buttons on a narrow display.
+            for (int id : buttonIds) {
+                Button button = activity.findViewById(id);
+                LinearLayout.LayoutParams bp = (LinearLayout.LayoutParams) button.getLayoutParams();
+                bp.width = 0;
+                bp.weight = 1f;
+                button.setLayoutParams(bp);
+            }
+        }
+    }
+
+    private static void applyMenuButton(Button button, Typeface heading,
+            Bitmap texture, int textColor) {
+        if (button instanceof AppCompatButton) {
+            ((AppCompatButton) button).setSupportBackgroundTintList(null);
+        }
+        button.setBackgroundTintList(null);
+        button.setBackground(new DdsButton(texture, button.getResources()));
+        button.setTypeface(heading);
+        button.setAllCaps(false);
+        button.setMinimumHeight(0);
+        button.setMinimumWidth(0);
+        button.setLetterSpacing(.015f);
+        button.setTextColor(textColor);
+        button.setShadowLayer(dp(button, 1), 0, dp(button, 1), 0xFF18120E);
+    }
+
     private static void setWeight(View view, float weight) {
         LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) view.getLayoutParams();
         params.weight = weight;
@@ -190,19 +268,9 @@ final class LauncherSkin {
                      id == R.id.btn_view_logs || id == R.id.btn_report_bug) ? 3 : 4;
             Bitmap texture = kind == 1 ? mainButton : kind == 2 ? backButton :
                     kind == 3 ? actionButton : compact;
-            if (button instanceof AppCompatButton) {
-                ((AppCompatButton) button).setSupportBackgroundTintList(null);
-            }
-            button.setBackgroundTintList(null);
-            button.setBackground(new DdsButton(texture, view.getResources()));
-            button.setTypeface(heading);
-            button.setAllCaps(false);
-            button.setMinimumHeight(0);
-            button.setMinimumWidth(0);
-            button.setLetterSpacing(.015f);
-            button.setTextColor(id == R.id.btn_view_logs || id == R.id.btn_edit_touch_layout ?
+            applyMenuButton(button, heading, texture,
+                    id == R.id.btn_view_logs || id == R.id.btn_edit_touch_layout ?
                     AMBER : 0xFFE7E4D8);
-            button.setShadowLayer(dp(view, 1), 0, dp(view, 1), 0xFF18120E);
         }
         if (view instanceof SeekBar) {
             SeekBar seek = (SeekBar) view;
@@ -304,10 +372,18 @@ final class LauncherSkin {
         private final RectF dst = new RectF();
         private final int left, top, right, bottom;
         private final float density;
+        private final Bitmap topEdge, bottomEdge;
 
         DdsAtlasPanel(Bitmap atlas, Resources resources,
                 int left, int top, int right, int bottom) {
+            this(atlas, resources, left, top, right, bottom, null, null);
+        }
+
+        DdsAtlasPanel(Bitmap atlas, Resources resources,
+                int left, int top, int right, int bottom, Bitmap topEdge, Bitmap bottomEdge) {
             this.atlas = atlas;
+            this.topEdge = topEdge;
+            this.bottomEdge = bottomEdge;
             this.left = left; this.top = top; this.right = right; this.bottom = bottom;
             this.density = resources.getDisplayMetrics().density;
         }
@@ -328,10 +404,46 @@ final class LauncherSkin {
                 for (int col = 0; col < 3; col++) {
                     src.set(xs[col], ys[row], xs[col + 1], ys[row + 1]);
                     dst.set(dx[col], dy[row], dx[col + 1], dy[row + 1]);
-                    canvas.drawBitmap(atlas, src, dst, paint);
+                    if (col == 1 && row == 0 && topEdge != null) {
+                        drawRepeatedEdge(canvas, topEdge, true, dst);
+                    } else if (col == 1 && row == 2 && bottomEdge != null) {
+                        drawRepeatedEdge(canvas, bottomEdge, false, dst);
+                    } else {
+                        canvas.drawBitmap(atlas, src, dst, paint);
+                    }
                 }
             }
         }
+
+        // Use the original independent DDS edge pieces at uniform scale.
+        // Mirrored repeats avoid discontinuities; clipping the final tile
+        // preserves its aspect ratio rather than stretching a thin border.
+        private void drawRepeatedEdge(Canvas canvas, Bitmap edge, boolean upper, RectF area) {
+            if (area.width() <= 0f || area.height() <= 0f) return;
+            int band = Math.min(upper ? top : bottom, edge.getHeight());
+            if (band <= 0) return;
+            float tileWidth = edge.getWidth() * area.height() / band;
+            if (tileWidth < 1f) return;
+            int saved = canvas.save();
+            canvas.clipRect(area);
+            Rect source = new Rect(0, upper ? 0 : edge.getHeight() - band,
+                    edge.getWidth(), upper ? band : edge.getHeight());
+            RectF tile = new RectF();
+            int index = 0;
+            for (float x = area.left; x < area.right; x += tileWidth, index++) {
+                tile.set(x, area.top, x + tileWidth, area.bottom);
+                if ((index & 1) != 0) {
+                    int mirror = canvas.save();
+                    canvas.scale(-1f, 1f, tile.centerX(), tile.centerY());
+                    canvas.drawBitmap(edge, source, tile, paint);
+                    canvas.restoreToCount(mirror);
+                } else {
+                    canvas.drawBitmap(edge, source, tile, paint);
+                }
+            }
+            canvas.restoreToCount(saved);
+        }
+
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) {
             paint.setColorFilter(filter); invalidateSelf();

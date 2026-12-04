@@ -143,6 +143,10 @@ public class TouchOverlayView extends View {
     private float mLastLookX = 0;
     private float mLastLookY = 0;
     private float mLookSensitivity = 1.6f;
+    private final TouchLookSmoother mLookSmoother = new TouchLookSmoother();
+    private long mLookFrameNanos;
+    private boolean mLookFrameQueued;
+    private final Runnable mLookFrame = this::advanceLookMotion;
 
     // Mouse button bitmask currently active
     private int mCurrentMouseButtonState = 0;
@@ -303,11 +307,75 @@ public class TouchOverlayView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        cancelLookMotion();
         initLayout(w, h);
     }
 
     public void setLookSensitivity(float sens) {
         this.mLookSensitivity = 1.6f * sens;
+    }
+
+    public void setLookSmoothing(int percent) {
+        cancelLookMotion();
+        mLookSmoother.setStrength(percent);
+    }
+
+    private void sendLookMotion(float dx, float dy) {
+        if (!mLookSmoother.enabled()) {
+            // Preserve the original zero-percent path exactly.
+            if (Math.abs(dx) > 0.01f || Math.abs(dy) > 0.01f) {
+                SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE, dx, dy, true);
+            }
+            return;
+        }
+        mLookSmoother.add(dx, dy);
+        if (!mLookFrameQueued && mLookSmoother.hasPending()) {
+            mLookFrameNanos = System.nanoTime();
+            mLookFrameQueued = true;
+            postOnAnimation(mLookFrame);
+        }
+    }
+
+    private void advanceLookMotion() {
+        mLookFrameQueued = false;
+        if (!isShown() || !hasWindowFocus()) {
+            cancelLookMotion();
+            return;
+        }
+        long now = System.nanoTime();
+        double dt = Math.max(0L, now - mLookFrameNanos) * 1e-9;
+        mLookFrameNanos = now;
+        mLookSmoother.advance(dt);
+        if (mLookSmoother.dx() != 0 || mLookSmoother.dy() != 0) {
+            SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE,
+                    mLookSmoother.dx(), mLookSmoother.dy(), true);
+        }
+        if (mLookSmoother.hasPending()) {
+            mLookFrameQueued = true;
+            postOnAnimation(mLookFrame);
+        }
+    }
+
+    // Pending motion must never leak into absolute-touch menus or the next
+    // resumed game. Keep this on the Android UI thread with touch dispatch.
+    public void cancelLookMotion() {
+        removeCallbacks(mLookFrame);
+        mLookFrameQueued = false;
+        mLookFrameNanos = 0L;
+        mLookSmoother.reset();
+        mLookPointerId = -1;
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) cancelLookMotion();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelLookMotion();
+        super.onDetachedFromWindow();
     }
 
     public void setControlsScale(float scale) {
@@ -506,9 +574,7 @@ public class TouchOverlayView extends View {
                         float dy = (y - mLastLookY) * mLookSensitivity;
                         mLastLookX = x;
                         mLastLookY = y;
-                        if (Math.abs(dx) > 0.01f || Math.abs(dy) > 0.01f) {
-                            SDLActivity.onNativeMouse(0, MotionEvent.ACTION_MOVE, dx, dy, true);
-                        }
+                        sendLookMotion(dx, dy);
                     }
 
                     // Update button dragging (with margin slop so holding while moving doesn't accidentally cancel)
@@ -584,7 +650,7 @@ public class TouchOverlayView extends View {
                     mJoyThumbY = mJoyBaseY;
                     resetJoystickKeys();
                 }
-                mLookPointerId = -1;
+                cancelLookMotion();
                 for (TouchButton btn : mButtons) {
                     if (btn.isPressed) {
                         btn.isPressed = false;
@@ -644,6 +710,10 @@ public class TouchOverlayView extends View {
     }
 
     private void sendButtonEvent(TouchButton btn, boolean pressed) {
+        if (pressed && ("esc".equals(btn.id) || "inv".equals(btn.id)
+                || "pda".equals(btn.id) || "qload".equals(btn.id))) {
+            cancelLookMotion();
+        }
         if (btn.isMouseLeft) {
             boolean anyLeftPressed = false;
             for (TouchButton b : mButtons) {

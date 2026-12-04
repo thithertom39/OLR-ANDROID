@@ -307,6 +307,7 @@ public class OpenXRayActivity extends SDLActivity {
     protected void onPause() {
         LifecycleTrace.record(this, "onPause");
         AppLog.i("Activity", "OpenXRayActivity onPause");
+        if (mTouchOverlay != null) mTouchOverlay.cancelLookMotion();
         super.onPause();
     }
 
@@ -785,6 +786,7 @@ public class OpenXRayActivity extends SDLActivity {
                 touchDialogOpen = open;
             }
             if (mTouchOverlay != null) {
+                if (touchMenuOpen || touchDialogOpen) mTouchOverlay.cancelLookMotion();
                 mTouchOverlay.setVisibility(touchMenuOpen || touchDialogOpen ? View.INVISIBLE : View.VISIBLE);
             }
             return true;
@@ -826,8 +828,9 @@ public class OpenXRayActivity extends SDLActivity {
             float opacity = intent.getFloatExtra("extra_touch_opacity", 0.6f);
             float scale = intent.getFloatExtra("extra_touch_scale", 1.0f);
             float sens = intent.getFloatExtra("extra_look_sensitivity", 1.0f);
+            int smoothing = Math.max(0, Math.min(100, intent.getIntExtra("extra_touch_smoothing", 0)));
 
-            AppLog.i("TouchControls", "Touch controls params: opacity=" + opacity + ", scale=" + scale + ", sens=" + sens);
+            AppLog.i("TouchControls", "Touch controls params: opacity=" + opacity + ", scale=" + scale + ", sens=" + sens + ", smoothing=" + smoothing + "%");
             // Кнопка детектора артефактов — только CoP и Clear Sky.
             String mode = intent.getStringExtra("extra_game_mode");
             boolean detector = "cop".equals(mode) || "cs".equals(mode);
@@ -836,12 +839,14 @@ public class OpenXRayActivity extends SDLActivity {
             mTouchOverlay.setOverlayAlpha(opacity);
             mTouchOverlay.setControlsScale(scale);
             mTouchOverlay.setLookSensitivity(sens);
+            mTouchOverlay.setLookSmoothing(smoothing);
         }
 
         android.widget.RelativeLayout.LayoutParams params = new android.widget.RelativeLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         );
+        mTouchOverlay.setVisibility(touchMenuOpen || touchDialogOpen ? View.INVISIBLE : View.VISIBLE);
         mLayout.addView(mTouchOverlay, params);
         AppLog.i("TouchControls", "Touch overlay added to layout.");
     }
