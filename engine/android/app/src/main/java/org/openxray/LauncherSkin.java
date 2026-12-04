@@ -84,6 +84,81 @@ final class LauncherSkin {
         }
     }
 
+    /** Same OLR frame, typeface and DDS button material as the launcher. */
+    static void applyControlEditor(Activity activity) {
+        Resources res = activity.getResources();
+        Typeface body = ResourcesCompat.getFont(activity, R.font.launcher_stalker_menu);
+        Typeface heading = Build.VERSION.SDK_INT >= 28 ?
+                Typeface.create(body, 600, false) : Typeface.create(body, Typeface.BOLD);
+        LinearLayout toolbar = activity.findViewById(R.id.editor_toolbar);
+        LinearLayout copy = activity.findViewById(R.id.editor_toolbar_copy);
+        LinearLayout actions = activity.findViewById(R.id.editor_toolbar_actions);
+        Bitmap panel = BitmapFactory.decodeResource(res, R.drawable.launcher_panel_game_path_frame);
+        Bitmap compact = BitmapFactory.decodeResource(res, R.drawable.launcher_dds_btn_mm_e);
+        toolbar.setBackground(new DdsAtlasPanel(panel, res, 18, 18, 18, 18));
+        toolbar.setPadding(dp(toolbar, 16), dp(toolbar, 7), dp(toolbar, 16), dp(toolbar, 7));
+
+        TextView title = activity.findViewById(R.id.editor_toolbar_title);
+        title.setTypeface(heading);
+        title.setIncludeFontPadding(false);
+        title.setTextColor(AMBER);
+        title.setLetterSpacing(.025f);
+        title.setShadowLayer(dp(title, 1), 0, dp(title, 1), 0xFF16120C);
+        TextView subtitle = activity.findViewById(R.id.editor_toolbar_subtitle);
+        subtitle.setTypeface(body);
+        subtitle.setIncludeFontPadding(false);
+        subtitle.setTextColor(0xFFD5CCBC);
+
+        int[] buttonIds = { R.id.btn_editor_reset, R.id.btn_editor_cancel, R.id.btn_editor_save };
+        for (int id : buttonIds) {
+            Button button = activity.findViewById(id);
+            applyMenuButton(button, heading, compact,
+                    id == R.id.btn_editor_save ? AMBER : 0xFFE7E4D8);
+        }
+
+        // Keep the canvas coordinate system unchanged: only the overlay
+        // reflows when a narrow screen cannot accommodate both columns.
+        android.content.res.Configuration config = res.getConfiguration();
+        if (config.screenWidthDp > 0 && (config.screenWidthDp < 550 ||
+                (config.fontScale > 1.25f && config.screenWidthDp < 720))) {
+            toolbar.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cp = (LinearLayout.LayoutParams) copy.getLayoutParams();
+            cp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            cp.weight = 0f;
+            cp.setMarginEnd(0);
+            copy.setLayoutParams(cp);
+            LinearLayout.LayoutParams ap = (LinearLayout.LayoutParams) actions.getLayoutParams();
+            ap.width = ViewGroup.LayoutParams.MATCH_PARENT;
+            ap.topMargin = dp(toolbar, 4);
+            actions.setLayoutParams(ap);
+            actions.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            // Share available space instead of clipping buttons on a narrow display.
+            for (int id : buttonIds) {
+                Button button = activity.findViewById(id);
+                LinearLayout.LayoutParams bp = (LinearLayout.LayoutParams) button.getLayoutParams();
+                bp.width = 0;
+                bp.weight = 1f;
+                button.setLayoutParams(bp);
+            }
+        }
+    }
+
+    private static void applyMenuButton(Button button, Typeface heading,
+            Bitmap texture, int textColor) {
+        if (button instanceof AppCompatButton) {
+            ((AppCompatButton) button).setSupportBackgroundTintList(null);
+        }
+        button.setBackgroundTintList(null);
+        button.setBackground(new DdsButton(texture, button.getResources()));
+        button.setTypeface(heading);
+        button.setAllCaps(false);
+        button.setMinimumHeight(0);
+        button.setMinimumWidth(0);
+        button.setLetterSpacing(.015f);
+        button.setTextColor(textColor);
+        button.setShadowLayer(dp(button, 1), 0, dp(button, 1), 0xFF18120E);
+    }
+
     private static void setWeight(View view, float weight) {
         LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) view.getLayoutParams();
         params.weight = weight;
@@ -190,19 +265,9 @@ final class LauncherSkin {
                      id == R.id.btn_view_logs || id == R.id.btn_report_bug) ? 3 : 4;
             Bitmap texture = kind == 1 ? mainButton : kind == 2 ? backButton :
                     kind == 3 ? actionButton : compact;
-            if (button instanceof AppCompatButton) {
-                ((AppCompatButton) button).setSupportBackgroundTintList(null);
-            }
-            button.setBackgroundTintList(null);
-            button.setBackground(new DdsButton(texture, view.getResources()));
-            button.setTypeface(heading);
-            button.setAllCaps(false);
-            button.setMinimumHeight(0);
-            button.setMinimumWidth(0);
-            button.setLetterSpacing(.015f);
-            button.setTextColor(id == R.id.btn_view_logs || id == R.id.btn_edit_touch_layout ?
+            applyMenuButton(button, heading, texture,
+                    id == R.id.btn_view_logs || id == R.id.btn_edit_touch_layout ?
                     AMBER : 0xFFE7E4D8);
-            button.setShadowLayer(dp(view, 1), 0, dp(view, 1), 0xFF18120E);
         }
         if (view instanceof SeekBar) {
             SeekBar seek = (SeekBar) view;

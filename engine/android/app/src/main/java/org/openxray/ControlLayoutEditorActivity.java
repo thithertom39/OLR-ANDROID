@@ -34,6 +34,7 @@ public class ControlLayoutEditorActivity extends AppCompatActivity {
         mBtnReset = findViewById(R.id.btn_editor_reset);
         mBtnCancel = findViewById(R.id.btn_editor_cancel);
         mBtnSave = findViewById(R.id.btn_editor_save);
+        LauncherSkin.applyControlEditor(this);
 
         mBtnReset.setOnClickListener(v -> {
             new AlertDialog.Builder(this)

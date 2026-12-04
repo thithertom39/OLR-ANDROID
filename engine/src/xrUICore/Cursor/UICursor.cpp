@@ -11,10 +11,16 @@ void CUICursor::InitInternal()
     m_static = xr_new<CUIStatic>("ui_ani_cursor");
     m_static->InitTextureEx("ui" DELIMITER "ui_ani_cursor", "hud" DELIMITER "cursor");
     Frect rect;
+#ifdef XR_PLATFORM_ANDROID
+    // OLR 2.5's ui_ani_cursor.seq references a 16x16 texture. Keep the
+    // original on-screen cursor size, but sample only valid texture pixels.
+    rect.set(0.0f, 0.0f, 16.0f, 16.0f);
+#else
     rect.set(0.0f, 0.0f, 40.0f, 40.0f);
+#endif
     m_static->SetTextureRect(rect);
     Fvector2 sz;
-    sz.set(rect.rb);
+    sz.set(40.0f, 40.0f);
     sz.x *= UICore::get_current_kx();
 
     m_static->SetWndSize(sz);
