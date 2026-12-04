@@ -88,9 +88,11 @@ void CUICursor::OnRender()
     }
 #endif
 
+#ifndef XR_PLATFORM_ANDROID
     m_static->SetWndPos(vPos);
     m_static->Update();
     m_static->Draw();
+#endif // Keep hit-testing, hints and absolute touch input; hide only the sprite.
 }
 
 void CUICursor::SetUICursorPosition(Fvector2 pos)

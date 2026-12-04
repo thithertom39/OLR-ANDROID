@@ -95,7 +95,10 @@ final class LauncherSkin {
         LinearLayout actions = activity.findViewById(R.id.editor_toolbar_actions);
         Bitmap panel = BitmapFactory.decodeResource(res, R.drawable.launcher_panel_game_path_frame);
         Bitmap compact = BitmapFactory.decodeResource(res, R.drawable.launcher_dds_btn_mm_e);
-        toolbar.setBackground(new DdsAtlasPanel(panel, res, 18, 18, 18, 18));
+        Bitmap topEdge = BitmapFactory.decodeResource(res, R.drawable.launcher_ui_frame_t);
+        Bitmap bottomEdge = BitmapFactory.decodeResource(res, R.drawable.launcher_ui_frame_b);
+        toolbar.setBackground(new DdsAtlasPanel(panel, res, 18, 18, 18, 18,
+                topEdge, bottomEdge));
         toolbar.setPadding(dp(toolbar, 16), dp(toolbar, 7), dp(toolbar, 16), dp(toolbar, 7));
 
         TextView title = activity.findViewById(R.id.editor_toolbar_title);
@@ -369,10 +372,18 @@ final class LauncherSkin {
         private final RectF dst = new RectF();
         private final int left, top, right, bottom;
         private final float density;
+        private final Bitmap topEdge, bottomEdge;
 
         DdsAtlasPanel(Bitmap atlas, Resources resources,
                 int left, int top, int right, int bottom) {
+            this(atlas, resources, left, top, right, bottom, null, null);
+        }
+
+        DdsAtlasPanel(Bitmap atlas, Resources resources,
+                int left, int top, int right, int bottom, Bitmap topEdge, Bitmap bottomEdge) {
             this.atlas = atlas;
+            this.topEdge = topEdge;
+            this.bottomEdge = bottomEdge;
             this.left = left; this.top = top; this.right = right; this.bottom = bottom;
             this.density = resources.getDisplayMetrics().density;
         }
@@ -393,10 +404,46 @@ final class LauncherSkin {
                 for (int col = 0; col < 3; col++) {
                     src.set(xs[col], ys[row], xs[col + 1], ys[row + 1]);
                     dst.set(dx[col], dy[row], dx[col + 1], dy[row + 1]);
-                    canvas.drawBitmap(atlas, src, dst, paint);
+                    if (col == 1 && row == 0 && topEdge != null) {
+                        drawRepeatedEdge(canvas, topEdge, true, dst);
+                    } else if (col == 1 && row == 2 && bottomEdge != null) {
+                        drawRepeatedEdge(canvas, bottomEdge, false, dst);
+                    } else {
+                        canvas.drawBitmap(atlas, src, dst, paint);
+                    }
                 }
             }
         }
+
+        // Use the original independent DDS edge pieces at uniform scale.
+        // Mirrored repeats avoid discontinuities; clipping the final tile
+        // preserves its aspect ratio rather than stretching a thin border.
+        private void drawRepeatedEdge(Canvas canvas, Bitmap edge, boolean upper, RectF area) {
+            if (area.width() <= 0f || area.height() <= 0f) return;
+            int band = Math.min(upper ? top : bottom, edge.getHeight());
+            if (band <= 0) return;
+            float tileWidth = edge.getWidth() * area.height() / band;
+            if (tileWidth < 1f) return;
+            int saved = canvas.save();
+            canvas.clipRect(area);
+            Rect source = new Rect(0, upper ? 0 : edge.getHeight() - band,
+                    edge.getWidth(), upper ? band : edge.getHeight());
+            RectF tile = new RectF();
+            int index = 0;
+            for (float x = area.left; x < area.right; x += tileWidth, index++) {
+                tile.set(x, area.top, x + tileWidth, area.bottom);
+                if ((index & 1) != 0) {
+                    int mirror = canvas.save();
+                    canvas.scale(-1f, 1f, tile.centerX(), tile.centerY());
+                    canvas.drawBitmap(edge, source, tile, paint);
+                    canvas.restoreToCount(mirror);
+                } else {
+                    canvas.drawBitmap(edge, source, tile, paint);
+                }
+            }
+            canvas.restoreToCount(saved);
+        }
+
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) {
             paint.setColorFilter(filter); invalidateSelf();
