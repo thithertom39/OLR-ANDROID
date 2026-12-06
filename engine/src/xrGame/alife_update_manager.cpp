@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "xrCore/AndroidCpuProfile.h"
 #include "alife_update_manager.h"
+#include "saved_game_wrapper.h"
 #include "alife_simulator_header.h"
 #include "alife_time_manager.h"
 #include "alife_graph_registry.h"
@@ -291,20 +292,11 @@ void CALifeUpdateManager::reload(LPCSTR section)
 
 bool CALifeUpdateManager::load_game(LPCSTR game_name, bool no_assert)
 {
+    (void)no_assert;
+    if (!CSavedGameWrapper::valid_saved_game(game_name))
     {
-        string_path temp, file_name;
-        strconcat(sizeof(temp), temp, game_name, SAVE_EXTENSION);
-        FS.update_path(file_name, "$game_saves$", temp);
-        if (!FS.exist(file_name))
-        {
-            strconcat(sizeof(temp), temp, game_name, SAVE_EXTENSION_LEGACY);
-            FS.update_path(file_name, "$game_saves$", temp);
-            if (!FS.exist(file_name))
-            {
-                R_ASSERT3(no_assert, "There is no saved game ", game_name);
-                return (false);
-            }
-        }
+        Msg("! Rejecting invalid saved game before level restart: '%s'", game_name ? game_name : "<null>");
+        return false;
     }
 
     string512 S, S1;
