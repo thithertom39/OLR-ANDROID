@@ -20,50 +20,53 @@
 #include "saved_game_wrapper.h"
 #include "xrEngine/IGame_Persistent.h"
 #include "autosave_manager.h"
+#include "UIGameCustom.h"
+#include "MainMenu.h"
+#include "xrCore/Compression/rt_compressor.h"
+#include <memory>
+#include <new>
 
 using namespace ALife;
 
 extern string_path g_last_saved_game;
 
 CALifeStorageManager::~CALifeStorageManager() {}
-void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
+bool CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
 {
-    pcstr gameSaveExtension = SAVE_EXTENSION;
-    if (ShadowOfChernobylMode || ClearSkyMode)
-        gameSaveExtension = SAVE_EXTENSION_LEGACY;
-
+    const pcstr extension = (ShadowOfChernobylMode || ClearSkyMode) ? SAVE_EXTENSION_LEGACY : SAVE_EXTENSION;
     LPCSTR game_saves_path = FS.get_path("$game_saves$")->m_Path;
-
+    const size_t overhead = 5 + xr_strlen(extension) + xr_strlen(game_saves_path);
     string_path save_name;
-    strncpy_s(save_name, sizeof(save_name), save_name_no_check,
-        sizeof(save_name) - 5 - xr_strlen(gameSaveExtension) - xr_strlen(game_saves_path));
+    if (overhead >= sizeof(save_name))
+        return false;
+    strncpy_s(save_name, sizeof(save_name), save_name_no_check ? save_name_no_check : "",
+        sizeof(save_name) - overhead);
 
-    xr_strcpy(g_last_saved_game, save_name);
-
-    string_path saveBackup;
+    string_path saveBackup, lastBackup;
     xr_strcpy(saveBackup, m_save_name);
+    xr_strcpy(lastBackup, g_last_saved_game);
     if (save_name[0])
+        strconcat(sizeof(m_save_name), m_save_name, save_name, extension);
+    else if (!xr_strlen(m_save_name))
     {
-        strconcat(sizeof(m_save_name), m_save_name, save_name, gameSaveExtension);
-    }
-    else
-    {
-        if (!xr_strlen(m_save_name))
-        {
-            Log("There is no file name specified!");
-            return;
-        }
+        Log("There is no file name specified!");
+        return false;
     }
 
-	//Alundaio: To get the savegame fname to make our own custom save states
+    auto fail = [&]() {
+        Msg("! Failed to save '%s'; previous slot retained", m_save_name);
+        xr_strcpy(m_save_name, saveBackup);
+        xr_strcpy(g_last_saved_game, lastBackup);
+        return false;
+    };
+    // Preserve the original pre-save callback contract.
+    xr_strcpy(g_last_saved_game, save_name);
     luabind::functor<void> funct1;
     if (GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_before_save", funct1))
         funct1((pcstr)m_save_name);
-	//-Alundaio
 
-    u32 source_count;
-    u32 dest_count;
-    void* dest_data;
+    size_t source_count = 0, dest_count = 0;
+    std::unique_ptr<u8[]> dest_data;
     {
         CMemoryWriter stream;
         header().save(stream);
@@ -71,39 +74,27 @@ void CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
         spawns().save(stream);
         objects().save(stream);
         registry().save(stream);
-
         source_count = stream.tell();
-        void* source_data = stream.pointer();
-        dest_count = rtc_csize(source_count);
-        dest_data = xr_malloc(dest_count);
-        dest_count = rtc_compress(dest_data, dest_count, source_data, source_count);
+        if (!source_count || source_count > CSavedGameWrapper::max_saved_game_size)
+            return fail();
+        dest_count = source_count + source_count / 16 + 67;
+        dest_data.reset(new (std::nothrow) u8[dest_count]);
+        if (!dest_data || !rtc_compress_checked(dest_data.get(), dest_count, stream.pointer(), source_count))
+            return fail();
     }
+    string_path destination;
+    FS.update_path(destination, "$game_saves$", m_save_name);
+    const u32 file_header[] = {u32(-1), ALIFE_VERSION, u32(source_count)};
+    if (!FS.write_file_atomic(destination, file_header, sizeof(file_header), dest_data.get(), dest_count))
+        return fail();
 
-    string_path temp;
-    FS.update_path(temp, "$game_saves$", m_save_name);
-    IWriter* writer = FS.w_open(temp);
-    writer->w_u32(u32(-1));
-    writer->w_u32(ALIFE_VERSION);
-
-    writer->w_u32(source_count);
-    writer->w(dest_data, dest_count);
-    xr_free(dest_data);
-    FS.w_close(writer);
-#ifdef DEBUG
-    Msg("* Game %s is successfully saved to file '%s' (%d bytes compressed to %d)", m_save_name, temp, source_count,
-        dest_count + 4);
-#else // DEBUG
-    Msg("* Game %s is successfully saved to file '%s'", m_save_name, temp);
-#endif // DEBUG
-
-	//Alundaio: To get the savegame fname to make our own custom save states
+    Msg("* Game %s is successfully saved to file '%s'", m_save_name, destination);
     luabind::functor<void> funct2;
     if (GEnv.ScriptEngine->functor("alife_storage_manager.CALifeStorageManager_save", funct2))
         funct2((pcstr)m_save_name);
-    //-Alundaio
-
     if (!update_name)
         xr_strcpy(m_save_name, saveBackup);
+    return true;
 }
 
 void CALifeStorageManager::load(void* buffer, const u32& buffer_size, LPCSTR file_name)
@@ -200,9 +191,6 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     FS.update_path(file_name, "$game_saves$", m_save_name);
     Msg(">>> [CALifeStorageManager::load_file] resolved path: '%s'", file_name);
 
-    xr_strcpy(g_last_saved_game, save_name);
-    xrDebug::SetBugReportFile(file_name);
-
     IReader* stream = FS.r_open(file_name);
     if (!stream)
     {
@@ -212,19 +200,20 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     }
     Msg(">>> [CALifeStorageManager::load_file] save file opened, length=%u bytes", (u32)stream->length());
 
-    constexpr pcstr mismatch = "Saved game version mismatch or saved game is corrupted";
-    const bool gameSaveIsValid = CSavedGameWrapper::valid_saved_game(*stream);
-    Msg(">>> [CALifeStorageManager::load_file] gameSaveIsValid=%d", (int)gameSaveIsValid);
-    VERIFY3(gameSaveIsValid, mismatch, file_name);
-
-    if (!gameSaveIsValid)
+    // Validate the exact decompressed bytes before resetting the live simulator.
+    std::unique_ptr<u8[]> source_data;
+    u32 source_count = 0;
+    const bool valid = CSavedGameWrapper::decode_saved_game(*stream, source_data, source_count);
+    FS.r_close(stream);
+    if (!valid)
     {
-        Msg("! %s [%s]", mismatch, file_name);
-
-        FS.r_close(stream);
+        Msg("! Saved game version mismatch or corrupted save [%s]", file_name);
         xr_strcpy(m_save_name, saveBackup);
         return false;
     }
+
+    xr_strcpy(g_last_saved_game, save_name);
+    xrDebug::SetBugReportFile(file_name);
 
     string512 temp;
     strconcat(temp, StringTable().translate("st_loading_saved_game").c_str(),
@@ -236,15 +225,8 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     unload();
     reload(m_section);
 
-    const u32 source_count = stream->r_u32();
-    void* source_data = xr_malloc(source_count);
-    const u32 compressed_size = stream->length() - 3 * sizeof(u32);
-    Msg(">>> [CALifeStorageManager::load_file] Calling rtc_decompress: source_count=%u, compressed_size=%u...", source_count, compressed_size);
-    rtc_decompress(source_data, source_count, stream->pointer(), compressed_size);
-    Msg(">>> [CALifeStorageManager::load_file] rtc_decompress done! Closing stream and calling load(source_data)...");
-    FS.r_close(stream);
-    load(source_data, source_count, file_name);
-    xr_free(source_data);
+    load(source_data.get(), source_count, file_name);
+    source_data.reset();
 
     Msg(">>> [CALifeStorageManager::load_file] groups().on_after_game_load()...");
     groups().on_after_game_load();
@@ -263,7 +245,26 @@ void CALifeStorageManager::save(NET_Packet& net_packet)
 
     shared_str game_name;
     net_packet.r_stringZ(game_name);
-    save(game_name.c_str(), !!net_packet.r_u8());
+    const bool saved = save(game_name.c_str(), !!net_packet.r_u8());
+    // Report only completed transactions; preserve an old screenshot on failure.
+    if (!g_pGameLevel || !CurrentGameUI())
+        return;
+    const bool compat = ClearSkyMode || ShadowOfChernobylMode;
+    StaticDrawableWrapper* message = CurrentGameUI()->AddCustomStatic("game_saved", true, compat ? 3.0f : -1.0f);
+    if (message)
+    {
+        string512 text;
+        const shared_str label = StringTable().translate(saved ? "st_game_saved" : "ui_st_error");
+        strconcat(sizeof(text), text, label.c_str(), ": ", game_name.c_str());
+        message->wnd()->TextItemControl()->SetText(text);
+    }
+    if (saved && MainMenu())
+    {
+        string_path screenshot, path;
+        strconcat(sizeof(screenshot), screenshot, game_name.c_str(), ".dds");
+        FS.update_path(path, "$game_saves$", screenshot);
+        MainMenu()->Screenshot(IRender::SM_FOR_GAMESAVE, path);
+    }
 }
 
 void CALifeStorageManager::prepare_objects_for_save()
