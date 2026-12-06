@@ -2,7 +2,7 @@
 
 - Control editor: use original launcher_ui_frame_t/b DDS-derived strips, mirrored tiling at uniform scale, clipped last tile, original beveled corners and button materials. Only the editor frame uses this draw path.
 - Launcher: fourth slider, Touch smoothing 0–100%, default 0, SharedPreferences and Intent extra, original SeekBar skin and wrapping panel.
-- Touch overlay: 1–100 ms exponential displacement smoothing, UI display callbacks only while motion is pending, monotonic elapsed time, integer quantization with retained fractional carry. Zero percent bypasses filter. Physical mouse/gamepad paths unchanged. Pending motion discarded on menu/dialog, cancel, focus loss, pause, detach, resize and quick-load. Normal finger-up drains the small tail.
+- Touch overlay: 1–100 ms exponential displacement smoothing, UI display callbacks only while motion is pending, monotonic elapsed time, integer quantization with retained fractional carry. Zero percent bypasses filter. Physical mouse/gamepad paths unchanged. Pending motion discarded on menu/dialog, cancel, focus loss, pause, detach, resize and quick-load. Releasing the camera finger also cancels unsent motion so the camera stops with the gesture.
 - Android cursor: sprite draw suppressed; UI cursor state, touch hit testing, button hints and contextual clicks untouched.
 - Host regression source: `engine/android/host-tests/TouchLookSmootherTest.java`. Run with Java 17 from repository root:
   ```

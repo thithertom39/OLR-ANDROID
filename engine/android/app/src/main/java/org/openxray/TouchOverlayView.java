@@ -623,9 +623,9 @@ public class TouchOverlayView extends View {
                     invalidate();
                 }
 
-                // Release Look
+                // Stop filtering when the camera finger is released.
                 if (pointerId == mLookPointerId) {
-                    mLookPointerId = -1;
+                    cancelLookMotion();
                 }
 
                 // Release Buttons
