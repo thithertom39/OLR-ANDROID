@@ -75,8 +75,7 @@ bool CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
         objects().save(stream);
         registry().save(stream);
         source_count = stream.tell();
-        constexpr size_t max_save_size = 256u * 1024u * 1024u;
-        if (!source_count || source_count > max_save_size)
+        if (!source_count || source_count > CSavedGameWrapper::max_saved_game_size)
             return fail();
         dest_count = source_count + source_count / 16 + 67;
         dest_data.reset(new (std::nothrow) u8[dest_count]);
@@ -192,9 +191,6 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     FS.update_path(file_name, "$game_saves$", m_save_name);
     Msg(">>> [CALifeStorageManager::load_file] resolved path: '%s'", file_name);
 
-    xr_strcpy(g_last_saved_game, save_name);
-    xrDebug::SetBugReportFile(file_name);
-
     IReader* stream = FS.r_open(file_name);
     if (!stream)
     {
@@ -204,19 +200,20 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     }
     Msg(">>> [CALifeStorageManager::load_file] save file opened, length=%u bytes", (u32)stream->length());
 
-    constexpr pcstr mismatch = "Saved game version mismatch or saved game is corrupted";
-    const bool gameSaveIsValid = CSavedGameWrapper::valid_saved_game(*stream);
-    Msg(">>> [CALifeStorageManager::load_file] gameSaveIsValid=%d", (int)gameSaveIsValid);
-    VERIFY3(gameSaveIsValid, mismatch, file_name);
-
-    if (!gameSaveIsValid)
+    // Validate the exact decompressed bytes before resetting the live simulator.
+    std::unique_ptr<u8[]> source_data;
+    u32 source_count = 0;
+    const bool valid = CSavedGameWrapper::decode_saved_game(*stream, source_data, source_count);
+    FS.r_close(stream);
+    if (!valid)
     {
-        Msg("! %s [%s]", mismatch, file_name);
-
-        FS.r_close(stream);
+        Msg("! Saved game version mismatch or corrupted save [%s]", file_name);
         xr_strcpy(m_save_name, saveBackup);
         return false;
     }
+
+    xr_strcpy(g_last_saved_game, save_name);
+    xrDebug::SetBugReportFile(file_name);
 
     string512 temp;
     strconcat(temp, StringTable().translate("st_loading_saved_game").c_str(),
@@ -228,15 +225,8 @@ bool CALifeStorageManager::load(LPCSTR save_name_no_check)
     unload();
     reload(m_section);
 
-    const u32 source_count = stream->r_u32();
-    void* source_data = xr_malloc(source_count);
-    const u32 compressed_size = stream->length() - 3 * sizeof(u32);
-    Msg(">>> [CALifeStorageManager::load_file] Calling rtc_decompress: source_count=%u, compressed_size=%u...", source_count, compressed_size);
-    rtc_decompress(source_data, source_count, stream->pointer(), compressed_size);
-    Msg(">>> [CALifeStorageManager::load_file] rtc_decompress done! Closing stream and calling load(source_data)...");
-    FS.r_close(stream);
-    load(source_data, source_count, file_name);
-    xr_free(source_data);
+    load(source_data.get(), source_count, file_name);
+    source_data.reset();
 
     Msg(">>> [CALifeStorageManager::load_file] groups().on_after_game_load()...");
     groups().on_after_game_load();
