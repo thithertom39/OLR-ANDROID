@@ -14,6 +14,12 @@
 #include <dirent.h>
 #endif
 
+#include <cstdio>
+#include <cstdlib>
+#include <sys/stat.h>
+#if defined(XR_PLATFORM_POSIX)
+#include <unistd.h>
+#endif
 #include "FS_internal.h"
 #include "stream_reader.h"
 #include "file_stream_reader.h"
@@ -1775,6 +1781,106 @@ void CLocatorAPI::w_close(IWriter*& S)
 #endif
         }
     }
+}
+
+// Save transaction: no destination truncation and no VFS index update until commit.
+bool CLocatorAPI::write_file_atomic(pcstr name, const void* header, size_t header_size,
+    const void* payload, size_t payload_size)
+{
+    if (!name || !*name || xr_strlen(name) >= sizeof(string256) ||
+        !header || !header_size || !payload || !payload_size ||
+        header_size > u32(-1) || payload_size > u32(-1) - header_size)
+        return false;
+
+    string_path destination;
+    xr_strcpy(destination, sizeof destination, name);
+    xr_fs_strlwr(destination);
+    VerifyPath(destination);
+    xr_string physical(destination);
+    convert_path_separators(&physical[0]);
+    xr_string temporary = physical;
+    temporary += ".tmp.XXXXXX";
+#if defined(XR_PLATFORM_WINDOWS)
+    if (_mktemp_s(&temporary[0], temporary.size() + 1) != 0)
+        return false;
+    const int fd = _open(temporary.c_str(), _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY,
+        _S_IREAD | _S_IWRITE);
+#else
+    const int fd = ::mkstemp(&temporary[0]);
+#endif
+    if (fd < 0)
+        return false;
+
+#if defined(XR_PLATFORM_WINDOWS)
+    FILE* file = _fdopen(fd, "wb");
+#else
+    FILE* file = ::fdopen(fd, "wb");
+#endif
+    bool ok = file != nullptr;
+    if (file)
+    {
+        ok = std::fwrite(header, 1, header_size, file) == header_size &&
+            std::fwrite(payload, 1, payload_size, file) == payload_size;
+        if (std::fflush(file) != 0)
+            ok = false;
+        if (ok)
+        {
+#if defined(XR_PLATFORM_WINDOWS)
+            ok = _commit(fd) == 0;
+#else
+            ok = ::fsync(fd) == 0;
+#endif
+        }
+        if (std::fclose(file) != 0)
+            ok = false;
+    }
+    else
+    {
+#if defined(XR_PLATFORM_WINDOWS)
+        _close(fd);
+#else
+        ::close(fd);
+#endif
+    }
+    const u32 total = u32(header_size + payload_size);
+#if defined(XR_PLATFORM_WINDOWS)
+    struct _stat info{};
+    if (ok)
+        ok = _stat(temporary.c_str(), &info) == 0 && size_t(info.st_size) == total;
+    if (ok)
+        ok = MoveFileExA(temporary.c_str(), physical.c_str(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    struct stat info{};
+    if (ok)
+        ok = ::stat(temporary.c_str(), &info) == 0 && size_t(info.st_size) == total;
+    if (ok)
+        ok = ::rename(temporary.c_str(), physical.c_str()) == 0;
+#endif
+    if (!ok)
+    {
+        std::remove(temporary.c_str());
+        Msg("! Save transaction failed; previous slot retained: '%s'", destination);
+        return false;
+    }
+    Register(destination, VFS_STANDARD_FILE, 0, 0, total, total, u32(info.st_mtime));
+#if defined(XR_PLATFORM_POSIX)
+    // Rename is the commit point. Directory sync is best effort on emulated storage.
+    const auto slash = physical.find_last_of('/');
+    xr_string directory(".");
+    if (slash != xr_string::npos)
+        directory = slash == 0 ? xr_string("/") : physical.substr(0, slash);
+    const int dir = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dir >= 0)
+    {
+        if (::fsync(dir) != 0)
+            Msg("! Save committed; directory fsync unavailable: '%s'", destination);
+        ::close(dir);
+    }
+    else
+        Msg("! Save committed; directory sync unavailable: '%s'", destination);
+#endif
+    return true;
 }
 
 CLocatorAPI::files_it CLocatorAPI::file_find_it(pcstr fname)

@@ -33,3 +33,30 @@ size_t rtc_decompress(void* dst, size_t dst_len, const void* src, size_t src_len
     VERIFY(r == LZO_E_OK);
     return out_size;
 }
+
+bool rtc_compress_checked(void* dst, size_t& dst_len, const void* src, size_t src_len)
+{
+    // LZO1X_1 does not enforce an output bound; require worst-case capacity.
+    if (!dst || !src || !src_len || src_len > size_t(-1) - src_len / 16 - 67 ||
+        dst_len < src_len + src_len / 16 + 67 ||
+        size_t(lzo_uint(src_len)) != src_len || size_t(lzo_uint(dst_len)) != dst_len)
+        return false;
+    lzo_uint out_size = lzo_uint(dst_len);
+    const int status = lzo1x_1_compress((const lzo_byte*)src, lzo_uint(src_len),
+        (lzo_byte*)dst, &out_size, rtc_wrkmem);
+    if (status != LZO_E_OK || !out_size || out_size > dst_len)
+        return false;
+    dst_len = size_t(out_size);
+    return true;
+}
+
+bool rtc_decompress_checked(void* dst, size_t dst_len, const void* src, size_t src_len)
+{
+    if (!dst || !src || !dst_len || !src_len ||
+        size_t(lzo_uint(src_len)) != src_len || size_t(lzo_uint(dst_len)) != dst_len)
+        return false;
+    lzo_uint out_size = lzo_uint(dst_len);
+    const int status = lzo1x_decompress_safe((const lzo_byte*)src, lzo_uint(src_len),
+        (lzo_byte*)dst, &out_size, nullptr);
+    return status == LZO_E_OK && size_t(out_size) == dst_len;
+}

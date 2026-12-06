@@ -655,7 +655,7 @@ public:
 
         Console->Execute("stat_memory");
 
-        string_path S, S1;
+        string_path S;
         S[0] = 0;
         strncpy_s(S, sizeof(S), args, MAX_PATH - 1);
 
@@ -689,24 +689,7 @@ public:
 #ifdef DEBUG
         Msg("Game save overhead  : %f milliseconds", timer.GetElapsed_sec() * 1000.f);
 #endif
-        const bool compat = ClearSkyMode || ShadowOfChernobylMode;
-        StaticDrawableWrapper* _s = CurrentGameUI()->AddCustomStatic("game_saved", true, compat ? 3.0f : -1.0f);
-
-        pstr save_name;
-        STRCONCAT(save_name, StringTable().translate("st_game_saved").c_str(), ": ", S);
-        _s->wnd()->TextItemControl()->SetText(save_name);
-
-        xr_strcat(S, ".dds");
-        FS.update_path(S1, "$game_saves$", S);
-
-#ifdef DEBUG
-        timer.Start();
-#endif
-        MainMenu()->Screenshot(IRender::SM_FOR_GAMESAVE, S1);
-
-#ifdef DEBUG
-        Msg("Screenshot overhead : %f milliseconds", timer.GetElapsed_sec() * 1000.f);
-#endif
+        // The storage manager reports the actual result and captures a preview after commit.
     } // virtual void Execute
 
     virtual void fill_tips(vecTips& tips, u32 mode)

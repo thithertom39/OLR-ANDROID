@@ -238,6 +238,8 @@ public:
     IWriter* w_open_ex(pcstr initial, pcstr N);
     IWriter* w_open_ex(pcstr N) { return w_open_ex(nullptr, N); }
     void w_close(IWriter*& S);
+    bool write_file_atomic(pcstr name, const void* header, size_t header_size,
+        const void* payload, size_t payload_size);
     // For registered files only
     const file* GetFileDesc(pcstr path);
 
