@@ -212,6 +212,13 @@ function CRandomTask:save(p)
 	end
 end
 --' Загрузка
+local function read_defend_target(smart_terrain)
+	local ini = smart_terrain and smart_terrain:spawn_ini()
+	if ini and ini:line_exist("random_task", "defend_target") then
+		return utils.cfg_get_number(ini, "random_task", "defend_target", nil, true)
+	end
+end
+
 function CRandomTask:load(p)
 	printf("^^^ LOAD")
 	--' Считаем количество записей
@@ -236,13 +243,9 @@ function CRandomTask:load(p)
 		end
 		self.task_info[id].last_task_time = utils.r_CTime(p)
 		
-		if self.task_info[id].type == "defend_lager" and selected_target ~= -1 then                                                           
-			local defend_object = alife():object(self.task_info[id].selected_target)                                  
-			local sm_ini = defend_object and defend_object:spawn_ini()
-			if sm_ini and sm_ini:line_exist("random_task", "defend_target") then
-				self.task_info[id].defend_target = utils.cfg_get_number(sm_ini, "random_task", "defend_target", nil, true)
-			end
-		end                                                                                                         
+		if self.task_info[id].type == "defend_lager" and selected_target ~= -1 then
+			self.task_info[id].defend_target = read_defend_target(alife():object(selected_target))
+		end
 
 	end
 	
@@ -436,7 +439,11 @@ function CRandomTask:task_complete(p1, p2)
 			end
 		elseif string.find(p1, "defend_lager") ~= nil then
 			--' Квест выполнен потому что рейд прекратился
-			if xr_gulag.getGulagState(sel_task.defend_target) == 0 then
+			local smart_terrain = sel_task.selected_target and alife():object(sel_task.selected_target)
+			if smart_terrain and not sel_task.defend_target then
+				sel_task.defend_target = read_defend_target(smart_terrain)
+			end
+			if smart_terrain and sel_task.defend_target and xr_gulag.getGulagState(sel_task.defend_target) == 0 then
 				self.task_info[self.active_task_by_type[p1]].status = "completed"
 				return true
 			end
@@ -502,7 +509,8 @@ function CRandomTask:task_fail(p1, p2)
 			return true
 		end
 		if string.find(p1, "defend_lager") ~= nil then
-			if alife():object(sel_task.selected_target).gulag:get_population_comed() == 0 then
+			local smart_terrain = sel_task.selected_target and alife():object(sel_task.selected_target)
+			if smart_terrain and smart_terrain.gulag and smart_terrain.gulag:get_population_comed() == 0 then
 				self.task_info[self.active_task_by_type[p1]].status = "failed"
 				self.task_info[self.active_task_by_type[p1]].last_task_time = game.get_game_time()
 				return true
@@ -1168,9 +1176,7 @@ function CRandomTask:load_new(p)
 		if (bit_and(n, 64) ~= 0) then
 			t.selected_target = p:r_u32()
 			if (t.type == "defend_lager") then
-				local defend_object = alife():object(t.selected_target)                                  
-				local sm_ini = defend_object:spawn_ini()                                                                  
-				t.defend_target = utils.cfg_get_number(sm_ini, "random_task", "defend_target", nil, true)
+				t.defend_target = read_defend_target(alife():object(t.selected_target))
 			end
 		end
 
