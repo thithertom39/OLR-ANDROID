@@ -39,7 +39,11 @@ public final class LauncherBackdropView extends View {
         float width = background.getWidth() * scale;
         float height = background.getHeight() * scale;
         float left = (getWidth() - width) * 0.5f;
-        float top = (getHeight() - height) * 0.5f;
+        // On ultra-wide landscape phones, center-cropping the home photograph
+        // loses the upper part of the subject. Keep full bleed but anchor the
+        // top edge when vertical cropping is necessary. Settings are unchanged.
+        boolean wideHome = !settingsPage && getWidth() > 1.9f * getHeight();
+        float top = wideHome && height > getHeight() ? 0f : (getHeight() - height) * 0.5f;
         target.set(left, top, left + width, top + height);
         canvas.drawBitmap(background, null, target, paint);
         if (getResources().getConfiguration().smallestScreenWidthDp < 600) {
