@@ -68,7 +68,6 @@ public class LauncherActivity extends AppCompatActivity {
     private Button mBtnBrowsePath;
     private Button mBtnCheckPath;
     private Button mBtnViewLogs;
-    private Button mBtnReportBug;
     private TextView mTextPathStatus;
 
     private RadioGroup mRadioGroupGameMode;
@@ -283,16 +282,12 @@ public class LauncherActivity extends AppCompatActivity {
         mBtnBrowsePath = findViewById(R.id.btn_browse_path);
         mBtnCheckPath = findViewById(R.id.btn_check_path);
         mBtnViewLogs = findViewById(R.id.btn_view_logs);
-        mBtnReportBug = findViewById(R.id.btn_report_bug);
         mTextPathStatus = findViewById(R.id.text_path_status);
 
         mBtnBrowsePath.setOnClickListener(v -> openFolderPicker());
         mBtnCheckPath.setOnClickListener(v -> checkGamePathStatus());
         if (mBtnViewLogs != null) {
             mBtnViewLogs.setOnClickListener(v -> showLogsDialog());
-        }
-        if (mBtnReportBug != null) {
-            mBtnReportBug.setOnClickListener(v -> showBugTrackerDialog());
         }
 
         mRadioGroupGameMode = findViewById(R.id.radiogroup_gamemode);
