@@ -101,7 +101,7 @@
       </LinearLayout>
     </FrameLayout>
   </LinearLayout>
-  <FrameLayout android:id="@+id/launcher_main_overlay" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="visible">
+  <org.openxray.LauncherHomeLayout android:id="@+id/launcher_main_overlay" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="visible">
       <ScrollView android:id="@+id/launcher_actions_column" android:layout_width="@dimen/launcher_menu_width" android:layout_height="wrap_content" android:layout_gravity="bottom|start" android:layout_marginStart="@dimen/launcher_menu_margin_start" android:layout_marginEnd="16dp" android:layout_marginBottom="@dimen/launcher_menu_margin_bottom" android:fillViewport="false" android:overScrollMode="never" android:scrollbarSize="2dp" android:clipToPadding="false">
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingTop="0dp" android:gravity="bottom">
           <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/card_bg" android:orientation="vertical" android:padding="10dp" android:id="@+id/launcher_launch_panel" android:tag="zone_panel" android:layout_marginBottom="0dp">
@@ -111,5 +111,5 @@
           </LinearLayout>
         </LinearLayout>
       </ScrollView>
-  </FrameLayout>
+  </org.openxray.LauncherHomeLayout>
 </FrameLayout>
