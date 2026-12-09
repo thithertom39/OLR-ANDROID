@@ -666,6 +666,20 @@ bool CDialogHolder::IR_UIOnControllerHold(int dik, const ControllerAxisState& st
         {
         case kUI_MOVE:
         {
+#ifdef XR_PLATFORM_ANDROID
+            // Right stick is a continuous pointer in legacy Android dialogs.
+            // D-pad navigation and screen-specific controller handlers remain intact.
+            if (Core.Params && std::strstr(Core.Params, "-olr"))
+            {
+                const float scale = Device.fTimeDeltaReal * psControllerStickSensScale * 850.f;
+                Fvector2 delta = state.xy;
+                delta.mul(scale);
+                GetUICursor().UpdateCursorPosition(delta);
+                const Fvector2 pos = GetUICursor().GetCursorPosition();
+                TIR->OnMouseAction(pos.x, pos.y, WINDOW_MOUSE_MOVE);
+                return true;
+            }
+#endif
             if (state.magnitude < 0.9f)
                 return true;
 

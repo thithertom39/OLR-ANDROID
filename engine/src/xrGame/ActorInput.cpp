@@ -421,27 +421,25 @@ void CActor::IR_OnControllerPress(int cmd, const ControllerAxisState& state)
 
     case kMOVE_AROUND:
     {
-        if (state.magnitude < 0.5f)
+        bool olrAnalog = false;
+#ifdef XR_PLATFORM_ANDROID
+        olrAnalog = Core.Params && std::strstr(Core.Params, "-olr");
+#endif
+        const float threshold = olrAnalog ? 0.04f : 0.3f;
+        if (!olrAnalog && state.magnitude < 0.5f)
             mstate_wishful |= mcAccel;
 
-        if (!fis_zero(state.x))
+        if (state.x > threshold)
+            mstate_wishful |= mcRStrafe;
+        else if (state.x < -threshold)
+            mstate_wishful |= mcLStrafe;
+        if (state.y > threshold)
+            mstate_wishful |= mcBack;
+        else if (state.y < -threshold)
         {
-            if (state.x > 0.3f)
-                mstate_wishful |= mcRStrafe;
-            else if (state.x < -0.3f)
-                mstate_wishful |= mcLStrafe;
-        }
-        if (!fis_zero(state.y))
-        {
-            if (state.y > 0.3f)
-                mstate_wishful |= mcBack;
-            else if (state.y < -0.3f)
-            {
-                mstate_wishful |= mcFwd;
-
-                if (state.y < -0.95f)
-                    mstate_wishful |= mcSprint;
-            }
+            mstate_wishful |= mcFwd;
+            if (!olrAnalog && state.y < -0.95f)
+                mstate_wishful |= mcSprint;
         }
         break;
     }
@@ -532,27 +530,25 @@ void CActor::IR_OnControllerHold(int cmd, const ControllerAxisState& state)
 
     case kMOVE_AROUND:
     {
-        if (state.magnitude < 0.5f)
+        bool olrAnalog = false;
+#ifdef XR_PLATFORM_ANDROID
+        olrAnalog = Core.Params && std::strstr(Core.Params, "-olr");
+#endif
+        const float threshold = olrAnalog ? 0.04f : 0.3f;
+        if (!olrAnalog && state.magnitude < 0.5f)
             mstate_wishful |= mcAccel;
 
-        if (!fis_zero(state.x))
+        if (state.x > threshold)
+            mstate_wishful |= mcRStrafe;
+        else if (state.x < -threshold)
+            mstate_wishful |= mcLStrafe;
+        if (state.y > threshold)
+            mstate_wishful |= mcBack;
+        else if (state.y < -threshold)
         {
-            if (state.x > 0.3f)
-                mstate_wishful |= mcRStrafe;
-            else if (state.x < -0.3f)
-                mstate_wishful |= mcLStrafe;
-        }
-        if (!fis_zero(state.y))
-        {
-            if (state.y > 0.3f)
-                mstate_wishful |= mcBack;
-            else if (state.y < -0.3f)
-            {
-                mstate_wishful |= mcFwd;
-
-                if (state.y < -0.95f)
-                    mstate_wishful |= mcSprint;
-            }
+            mstate_wishful |= mcFwd;
+            if (!olrAnalog && state.y < -0.95f)
+                mstate_wishful |= mcSprint;
         }
         break;
     }

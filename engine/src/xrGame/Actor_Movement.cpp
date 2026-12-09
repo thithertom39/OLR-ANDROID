@@ -4,6 +4,9 @@
 #include "Inventory.h"
 #include "Weapon.h"
 #include "xrEngine/CameraBase.h"
+#ifdef XR_PLATFORM_ANDROID
+#include "xrEngine/xr_input.h"
+#endif
 #include "xrMessages.h"
 #include "ActorBackpack.h"
 
@@ -191,6 +194,25 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector& vControlAccel, float& Ju
     if (mstate_wf & mcRStrafe)
         vControlAccel.x += 1;
 
+    float padMoveMagnitude = 1.f;
+#ifdef XR_PLATFORM_ANDROID
+    // The movement flags retain the animation/collision semantics of X-Ray,
+    // but the actual acceleration follows the dead-zone-filtered stick vector.
+    if (this == g_actor && pInput && pInput->IsCurrentInputTypeController()
+        && Core.Params && std::strstr(Core.Params, "-olr"))
+    {
+        const auto& pad = pInput->iGetAsyncControllerState().axis.left;
+        if (pad.magnitude > 0.f && (mstate_wf & mcAnyMove))
+        {
+            vControlAccel.x = ((vControlAccel.x > 0.f && pad.x > 0.f)
+                || (vControlAccel.x < 0.f && pad.x < 0.f)) ? pad.x : 0.f;
+            vControlAccel.z = ((vControlAccel.z > 0.f && pad.y < 0.f)
+                || (vControlAccel.z < 0.f && pad.y > 0.f)) ? -pad.y : 0.f;
+            padMoveMagnitude = vControlAccel.magnitude();
+            clamp(padMoveMagnitude, 0.f, 1.f);
+        }
+    }
+#endif
     CPHMovementControl::EEnvironment curr_env = character_physics_support()->movement()->Environment();
     if (curr_env == CPHMovementControl::peOnGround || curr_env == CPHMovementControl::peAtWall)
     {
@@ -319,6 +341,7 @@ void CActor::g_cl_CheckControls(u32 mstate_wf, Fvector& vControlAccel, float& Ju
                         scale *= backpack->m_fOverweightWalkK;
                 }
 
+                scale *= padMoveMagnitude;
                 vControlAccel.mul(scale);
                 cam_eff_factor = scale;
             } // scale>EPS

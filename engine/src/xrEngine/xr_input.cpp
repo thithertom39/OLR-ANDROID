@@ -366,8 +366,14 @@ void CInput::KeyUpdate()
         return;
     }
 
-    if (count)
-        SetCurrentInputType(KeyboardMouse);
+    // Releasing a touch button when switching to a controller is not a
+    // fresh keyboard input. Only a new key press changes the active modality.
+    for (int i = 0; i < count; ++i)
+        if (events[i].type == SDL_KEYDOWN && !events[i].key.repeat)
+        {
+            if (currentInputType != KeyboardMouse) SetCurrentInputType(KeyboardMouse);
+            break;
+        }
 
     // If textInputCounter has changed,
     // we assume that text input target changed.
@@ -609,7 +615,7 @@ void CInput::ControllerUpdate()
     {
         float magnitude = axis.magnitude();
 
-        if (magnitude <= innerDeadZone || psControllerStickInnerDeadZone >= 1.0f)
+        if (magnitude <= innerDeadZone || outerDeadZone <= innerDeadZone || psControllerStickInnerDeadZone >= 1.0f)
             return {};
 
         axis.div(magnitude);
@@ -624,7 +630,14 @@ void CInput::ControllerUpdate()
 
     const auto applyTriggerDeadZone = [](float value) -> ControllerAxisState
     {
-        return value / SDL_JOYSTICK_AXIS_MAX;
+        float normalized = value / SDL_JOYSTICK_AXIS_MAX;
+        clamp(normalized, 0.f, 1.f);
+#ifdef XR_PLATFORM_ANDROID
+        // Small resting-trigger noise must never fire a weapon or aim.
+        if (normalized <= 0.12f) return {};
+        normalized = (normalized - 0.12f) / 0.88f;
+#endif
+        return normalized;
     };
 
     if (axisMoved[0] || axisMoved[1])
