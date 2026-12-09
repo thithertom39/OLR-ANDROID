@@ -188,6 +188,7 @@ private:
     std::bitset<COUNT_MOUSE_BUTTONS> mouseState;
     int mouseAxisState[COUNT_MOUSE_AXIS];
     ControllerState controllerState;
+    float controllerRawAxes[SDL_CONTROLLER_AXIS_MAX]{};
 
     xr_vector<IInputReceiver*> cbStack;
 

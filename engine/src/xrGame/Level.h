@@ -317,6 +317,7 @@ public:
     void IR_OnMouseMove(int, int) override;
 #ifdef XR_PLATFORM_ANDROID
     bool IR_OnTouchPosition(float x, float y, bool motion) override;
+    void UpdateOlrGamepad();
 #endif
     void IR_OnMouseWheel(float x, float y) override;
 

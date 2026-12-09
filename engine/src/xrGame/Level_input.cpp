@@ -30,6 +30,7 @@
 #ifdef XR_PLATFORM_ANDROID
 #include <SDL_system.h>
 #include <cmath>
+#include "Bolt.h"
 #endif
 
 #ifdef DEBUG
@@ -57,6 +58,10 @@ int padHeldKeys[XR_CONTROLLER_BUTTON_COUNT]{};
 bool padViewPending = false;
 u32 padViewPressedAt = 0;
 int padViewDevice = -1;
+bool padBoltPending = false;
+u32 padBoltRequestedAt = 0;
+int padBoltDevice = -1;
+u16 padBoltActor = u16(-1);
 
 bool OlrPadEnabled()
 {
@@ -691,6 +696,39 @@ void CLevel::IR_OnTextInput(pcstr text)
     }
 }
 
+#ifdef XR_PLATFORM_ANDROID
+void CLevel::UpdateOlrGamepad()
+{
+    if (!padBoltPending) return;
+    if (!pInput || !pInput->IsCurrentInputTypeController()
+        || pInput->iGetAsyncControllerState().id != padBoltDevice
+        || !g_actor || g_actor->ID() != padBoltActor || !g_actor->g_Alive()
+        || !bReady || Device.Paused() || g_bDisableAllInput || !CurrentGameUI()
+        || CurrentGameUI()->TopInputReceiver() || Device.dwTimeContinual - padBoltRequestedAt > 3000u)
+    {
+        padBoltPending = false;
+        return;
+    }
+
+    auto* bolt = smart_cast<CBolt*>(g_actor->inventory().ActiveItem());
+    if (!bolt || bolt->GetState() != CHudItem::eIdle || bolt->IsPending())
+        return;
+    // A bolt's normal fire action starts the standard fixed-power throw.
+    // Never send a fire command to an item of any other type.
+    padBoltPending = false;
+    if (GetBindedAction(MOUSE_1) == kWPN_FIRE)
+    {
+        IR_OnKeyboardPress(MOUSE_1);
+        IR_OnKeyboardRelease(MOUSE_1);
+    }
+    else
+    {
+        g_actor->IR_OnKeyboardPress(kWPN_FIRE);
+        g_actor->IR_OnKeyboardRelease(kWPN_FIRE);
+    }
+}
+#endif
+
 void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
 {
 #ifdef XR_PLATFORM_ANDROID
@@ -700,6 +738,37 @@ void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
             && CurrentGameUI() && !CurrentGameUI()->TopInputReceiver() && g_actor && g_actor->g_Alive();
         if (!playing && padWheelOpen)
             ClosePadWheel(true);
+        if (key == XR_CONTROLLER_BUTTON_RIGHTSHOULDER && playing)
+        {
+            if (padWheelOpen) ClosePadWheel(true);
+            // Slot 6 is the bolt slot in the existing OLR radial selector.
+            auto* bolt = smart_cast<CBolt*>(g_actor->inventory().ItemFromSlot(6));
+            if (bolt)
+            {
+                padBoltPending = true;
+                padBoltRequestedAt = Device.dwTimeContinual;
+                padBoltDevice = pInput->iGetAsyncControllerState().id;
+                padBoltActor = g_actor->ID();
+                if (g_actor->inventory().ActiveItem() != bolt)
+                {
+                    IR_OnKeyboardPress(SDL_SCANCODE_6);
+                    IR_OnKeyboardRelease(SDL_SCANCODE_6);
+                }
+                UpdateOlrGamepad();
+            }
+            return;
+        }
+        if (key == XR_CONTROLLER_BUTTON_DPAD_RIGHT && playing && OlrPadKey(key) == SDL_SCANCODE_UNKNOWN)
+        {
+            // Old OLR user.ltx files may not bind fire mode to a keyboard key.
+            g_actor->IR_OnKeyboardPress(kWPN_FIREMODE_NEXT);
+            g_actor->IR_OnKeyboardRelease(kWPN_FIREMODE_NEXT);
+            return;
+        }
+        if (playing && (key == XR_CONTROLLER_BUTTON_LEFTSHOULDER || key == XR_CONTROLLER_BUTTON_BACK
+            || key == XR_CONTROLLER_BUTTON_START || key == XR_CONTROLLER_BUTTON_RIGHTSTICK
+            || key == XR_CONTROLLER_AXIS_TRIGGER_RIGHT))
+            padBoltPending = false;
         if (key == XR_CONTROLLER_BUTTON_BACK && playing)
         {
             if (padWheelOpen) ClosePadWheel(true);
@@ -777,6 +846,12 @@ void CLevel::IR_OnControllerRelease(int key, const ControllerAxisState& state)
 #ifdef XR_PLATFORM_ANDROID
     if (OlrPadEnabled())
     {
+        if (key == XR_CONTROLLER_BUTTON_RIGHTSHOULDER && !padHeldKeys[key - XR_CONTROLLER_BUTTON_INVALID - 1]
+            && (!CurrentGameUI() || !CurrentGameUI()->TopInputReceiver()))
+            return;
+        if (key == XR_CONTROLLER_BUTTON_DPAD_RIGHT && OlrPadKey(key) == SDL_SCANCODE_UNKNOWN
+            && (!CurrentGameUI() || !CurrentGameUI()->TopInputReceiver()))
+            return;
         if (key == XR_CONTROLLER_BUTTON_BACK && padViewPending)
         {
             padViewPending = false;
@@ -868,6 +943,10 @@ void CLevel::IR_OnControllerHold(int key, const ControllerAxisState& state)
             || CurrentGameUI()->TopInputReceiver() || !g_actor || !g_actor->g_Alive()
             || padWheelDevice != pInput->iGetAsyncControllerState().id))
             ClosePadWheel(true);
+        if ((key == XR_CONTROLLER_BUTTON_RIGHTSHOULDER
+            || (key == XR_CONTROLLER_BUTTON_DPAD_RIGHT && OlrPadKey(key) == SDL_SCANCODE_UNKNOWN))
+            && (!CurrentGameUI() || !CurrentGameUI()->TopInputReceiver()))
+            return;
         if (key == XR_CONTROLLER_BUTTON_BACK && padViewPending)
         {
             if (g_bDisableAllInput || Device.Paused() || !CurrentGameUI() || CurrentGameUI()->TopInputReceiver()
@@ -1003,6 +1082,7 @@ void CLevel::IR_OnDeactivate()
 #ifdef XR_PLATFORM_ANDROID
     ClosePadWheel(false);
     padViewPending = false;
+    padBoltPending = false;
     for (int& mapped : padHeldKeys) mapped = 0;
 #endif
     if (CUIGameCustom* ui = CurrentGameUI())

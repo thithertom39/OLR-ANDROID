@@ -152,6 +152,25 @@ void CInput::DumpStatistics(IGameFont& font, IPerformanceAlert* alert)
 
 void CInput::SetCurrentInputType(InputType type)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (type == KeyboardMouse && currentInputType == Controller)
+    {
+        const auto previous = controllerState;
+        controllerState = {};
+        for (float& axis : controllerRawAxes) axis = 0.f;
+        if (auto* ir = CurrentIR())
+        {
+            for (int b = 0; b < XR_CONTROLLER_BUTTON_COUNT; ++b)
+                if (previous.buttons[b])
+                    ir->IR_OnControllerRelease(XR_CONTROLLER_BUTTON_INVALID + 1 + b, {});
+            for (int a = XR_CONTROLLER_AXIS_INVALID + 1; a < XR_CONTROLLER_AXIS_MAX; ++a)
+                if (!fis_zero(previous.get_axis(a).magnitude))
+                    ir->IR_OnControllerRelease(a, {});
+        }
+        SDL_AndroidSendMessage(0x8002, -2);
+        SDL_AndroidSendMessage(0x8003, 0);
+    }
+#endif
     currentInputType = type;
 
     switch (type)
@@ -495,7 +514,7 @@ void CInput::ControllerUpdate()
         XR_CONTROLLER_BUTTON_TOUCHPAD,
     };
 
-    static float axes[SDL_CONTROLLER_AXIS_MAX]{};
+    auto& axes = controllerRawAxes;
     SDL_Event events[MAX_CONTROLLER_EVENTS];
     auto count = SDL_PeepEvents(events, MAX_CONTROLLER_EVENTS,
         SDL_GETEVENT, SDL_CONTROLLERDEVICEADDED, SDL_CONTROLLERDEVICEREMAPPED);
@@ -912,6 +931,7 @@ void CInput::iCapture(IInputReceiver* p)
 
     // prepare for _new_ controller
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
 }
 
 void CInput::iRelease(IInputReceiver* p)
@@ -948,6 +968,7 @@ void CInput::OnAppActivate(void)
     mouseState.reset();
     keyboardState.reset();
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
 }
 
 void CInput::OnAppDeactivate(void)
@@ -965,6 +986,10 @@ void CInput::OnAppDeactivate(void)
 #endif
     keyboardState.reset();
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
+#ifdef XR_PLATFORM_ANDROID
+    SDL_AndroidSendMessage(0x8002, -2);
+#endif
 }
 
 void CInput::OnFrame(void)
