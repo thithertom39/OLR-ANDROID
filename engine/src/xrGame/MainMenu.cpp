@@ -519,6 +519,13 @@ void CMainMenu::IR_OnControllerPress(int dik, const ControllerAxisState& state)
 {
     if (!IsActive())
         return;
+#ifdef XR_PLATFORM_ANDROID
+    if (dik == XR_CONTROLLER_BUTTON_START && g_pGameLevel)
+    {
+        IR_OnKeyboardPress(SDL_SCANCODE_ESCAPE);
+        return;
+    }
+#endif
 
     if (dik > XR_CONTROLLER_BUTTON_INVALID && dik < XR_CONTROLLER_BUTTON_MAX)
     {

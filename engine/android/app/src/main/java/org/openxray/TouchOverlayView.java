@@ -160,6 +160,41 @@ public class TouchOverlayView extends View {
     // Wheel uses its own pointer, so movement/look and ordinary buttons remain independent.
     private int mWheelPointerId = -1;
     private int mWheelSelection = -1;
+    private boolean mGamepadActive;
+    private int mGamepadWheel = -2;
+
+    public void setGamepadActive(boolean active) {
+        if (mGamepadActive == active) return;
+        mGamepadActive = active;
+        if (active) cancelAllTouchControls();
+        else mGamepadWheel = -2;
+        invalidate();
+    }
+
+    public void setGamepadWheel(int selection) {
+        if (mGamepadWheel == selection) return;
+        mGamepadWheel = selection;
+        invalidate();
+    }
+
+    public void cancelAllTouchControls() {
+        mWheelPointerId = -1;
+        mWheelSelection = -1;
+        mJoyPointerId = -1;
+        mJoyActive = false;
+        mJoyThumbX = mJoyBaseX;
+        mJoyThumbY = mJoyBaseY;
+        resetJoystickKeys();
+        cancelLookMotion();
+        for (TouchButton btn : mButtons) {
+            if (btn.isPressed) {
+                btn.isPressed = false;
+                btn.pointerId = -1;
+                sendButtonEvent(btn, false);
+            }
+        }
+        invalidate();
+    }
 
     // Artifact detector button (CoP/Clear Sky only — SoC has no detector slot).
     private boolean mDetectorEnabled = false;
@@ -757,6 +792,15 @@ public class TouchOverlayView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (!mInitialized) return;
+
+        if (mGamepadActive) {
+            if (mGamepadWheel >= -1) {
+                RadialWeaponWheel.draw(canvas, getWidth(), getHeight(),
+                        getWidth() * 0.54f, getHeight() * 0.48f,
+                        mGamepadWheel, mOverlayAlpha, mSkin);
+            }
+            return;
+        }
 
         // 1. Draw Movement Joystick
         mSkin.drawJoystick(canvas, mJoyBaseX, mJoyBaseY, mJoyThumbX, mJoyThumbY,

@@ -307,7 +307,10 @@ public class OpenXRayActivity extends SDLActivity {
     protected void onPause() {
         LifecycleTrace.record(this, "onPause");
         AppLog.i("Activity", "OpenXRayActivity onPause");
-        if (mTouchOverlay != null) mTouchOverlay.cancelLookMotion();
+        if (mTouchOverlay != null) {
+            mTouchOverlay.cancelAllTouchControls();
+            mTouchOverlay.setGamepadWheel(-2);
+        }
         super.onPause();
     }
 
@@ -775,9 +778,41 @@ public class OpenXRayActivity extends SDLActivity {
     private static final int COMMAND_TOUCH_DIALOG = COMMAND_USER + 1;
     private boolean touchMenuOpen;
     private boolean touchDialogOpen;
+    private static final int COMMAND_PAD_WHEEL = COMMAND_USER + 2;
+    private static final int COMMAND_PAD_ACTIVITY = COMMAND_USER + 3;
+    private boolean gamepadActive;
+
+    private void setGamepadActive(boolean active) {
+        if (gamepadActive == active) return;
+        gamepadActive = active;
+        if (mTouchOverlay != null) mTouchOverlay.setGamepadActive(active);
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN
+                && event.isFromSource(android.view.InputDevice.SOURCE_TOUCHSCREEN)) {
+            setGamepadActive(false);
+        }
+        return super.dispatchTouchEvent(event);
+    }
 
     @Override
     protected boolean onUnhandledMessage(int command, Object param) {
+        if (command == COMMAND_PAD_ACTIVITY && param instanceof Integer) {
+            setGamepadActive(((Integer) param) != 0);
+            return true;
+        }
+        if (command == COMMAND_PAD_WHEEL && param instanceof Integer) {
+            int selection = (Integer) param;
+            if (selection >= -1 && !touchMenuOpen && !touchDialogOpen) {
+                setGamepadActive(true);
+                if (mTouchOverlay != null) mTouchOverlay.setGamepadWheel(selection);
+            } else if (mTouchOverlay != null) {
+                mTouchOverlay.setGamepadWheel(-2);
+            }
+            return true;
+        }
         if ((command == COMMAND_TOUCH_MENU || command == COMMAND_TOUCH_DIALOG) && param instanceof Integer) {
             boolean open = ((Integer) param) != 0;
             if (command == COMMAND_TOUCH_MENU) {
@@ -786,7 +821,10 @@ public class OpenXRayActivity extends SDLActivity {
                 touchDialogOpen = open;
             }
             if (mTouchOverlay != null) {
-                if (touchMenuOpen || touchDialogOpen) mTouchOverlay.cancelLookMotion();
+                if (touchMenuOpen || touchDialogOpen) {
+                    mTouchOverlay.cancelAllTouchControls();
+                    mTouchOverlay.setGamepadWheel(-2);
+                }
                 mTouchOverlay.setVisibility(touchMenuOpen || touchDialogOpen ? View.INVISIBLE : View.VISIBLE);
             }
             return true;
@@ -822,6 +860,7 @@ public class OpenXRayActivity extends SDLActivity {
         }
 
         mTouchOverlay = new TouchOverlayView(this);
+        mTouchOverlay.setGamepadActive(gamepadActive);
 
         Intent intent = getIntent();
         if (intent != null) {

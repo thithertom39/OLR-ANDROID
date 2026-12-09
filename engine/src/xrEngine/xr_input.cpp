@@ -8,6 +8,9 @@
 #include "xrCore/Text/StringConversion.hpp"
 
 #include <locale>
+#ifdef XR_PLATFORM_ANDROID
+#include <SDL_system.h>
+#endif
 
 CInput* pInput = nullptr;
 
@@ -447,6 +450,7 @@ void CInput::ControllerUpdate()
         XR_CONTROLLER_BUTTON_TOUCHPAD,
     };
 
+    static float axes[SDL_CONTROLLER_AXIS_MAX]{};
     SDL_Event events[MAX_CONTROLLER_EVENTS];
     auto count = SDL_PeepEvents(events, MAX_CONTROLLER_EVENTS,
         SDL_GETEVENT, SDL_CONTROLLERDEVICEADDED, SDL_CONTROLLERDEVICEREMAPPED);
@@ -468,6 +472,25 @@ void CInput::ControllerUpdate()
             {
                 SDL_GameControllerClose(*it);
                 controllers.erase(it);
+                if (controllerState.id == event.cdevice.which || controllers.empty())
+                {
+                    const auto previous = controllerState;
+                    controllerState = {};
+                    for (float& axis : axes) axis = 0.f;
+                    if (auto* ir = CurrentIR())
+                    {
+                        for (int b = 0; b < XR_CONTROLLER_BUTTON_COUNT; ++b)
+                            if (previous.buttons[b])
+                                ir->IR_OnControllerRelease(ControllerButtonToKey[b], {});
+                        for (int a = XR_CONTROLLER_AXIS_INVALID + 1; a < XR_CONTROLLER_AXIS_MAX; ++a)
+                            if (!fis_zero(previous.get_axis(a).magnitude))
+                                ir->IR_OnControllerRelease(a, {});
+                    }
+#ifdef XR_PLATFORM_ANDROID
+                    SDL_AndroidSendMessage(0x8002, -2);
+                    SDL_AndroidSendMessage(0x8003, 0);
+#endif
+                }
             }
             break;
         }
@@ -486,9 +509,9 @@ void CInput::ControllerUpdate()
     count = SDL_PeepEvents(nullptr, 0,
         SDL_PEEKEVENT, SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERTOUCHPADUP);
 
-    if (count)
+    if (count && currentInputType != Controller)
         SetCurrentInputType(Controller);
-    else if (currentInputType != Controller)
+    else if (!count && currentInputType != Controller)
         return;
 
     SDL_PumpEvents();
@@ -499,9 +522,11 @@ void CInput::ControllerUpdate()
     constexpr ControllerAxisState releasedAxis{};
 
     static_assert(SDL_CONTROLLER_AXIS_MAX == 6, "Align the depending code with the changes in SDL_GameControllerAxis.");
-    static float axes[SDL_CONTROLLER_AXIS_MAX]{};
     bool axisMoved[SDL_CONTROLLER_AXIS_MAX]{};
     const auto controllerPrev = controllerState;
+#ifdef XR_PLATFORM_ANDROID
+    bool padActivity = false;
+#endif
 
     for (int i = 0; i < count; ++i)
     {
@@ -514,8 +539,13 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.caxis.which) // don't write if don't really need to
                 controllerState.id = event.caxis.which;
 
+            if (event.caxis.axis >= SDL_CONTROLLER_AXIS_MAX) break;
             axisMoved[event.caxis.axis] = true;
             axes[event.caxis.axis] = event.caxis.value;
+#ifdef XR_PLATFORM_ANDROID
+            if (std::abs(static_cast<int>(event.caxis.value)) > SDL_JOYSTICK_AXIS_MAX / 4)
+                padActivity = true;
+#endif
             break;
         }
 
@@ -523,6 +553,10 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.cbutton.which) // don't write if don't really need to
                 controllerState.id = event.cbutton.which;
 
+            if (event.cbutton.button >= XR_CONTROLLER_BUTTON_COUNT) break;
+#ifdef XR_PLATFORM_ANDROID
+            padActivity = true;
+#endif
             controllerState.buttons[event.cbutton.button] = true;
             if (auto* ir = CurrentIR())
                 ir->IR_OnControllerPress(ControllerButtonToKey[event.cbutton.button], pressedAxis);
@@ -532,6 +566,7 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.cbutton.which) // don't write if don't really need to
                 controllerState.id = event.cbutton.which;
 
+            if (event.cbutton.button >= XR_CONTROLLER_BUTTON_COUNT) break;
             controllerState.buttons[event.cbutton.button] = false;
             if (auto* ir = CurrentIR())
                 ir->IR_OnControllerRelease(ControllerButtonToKey[event.cbutton.button], releasedAxis);
@@ -555,6 +590,9 @@ void CInput::ControllerUpdate()
         } // switch (event.type)
     }
 
+#ifdef XR_PLATFORM_ANDROID
+    if (padActivity) SDL_AndroidSendMessage(0x8003, 1);
+#endif
     if (auto* ir = CurrentIR())
     {
         for (int i = 0; i < XR_CONTROLLER_BUTTON_COUNT; ++i)
