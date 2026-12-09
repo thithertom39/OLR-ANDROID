@@ -411,7 +411,15 @@ void CActor::IR_OnControllerPress(int cmd, const ControllerAxisState& state)
         const auto fov = cam_Active()->f_fov;
         const float lookFactor = GetLookFactor();
 
-        const float scale  = Device.fTimeDeltaReal * psLookIntensityMin * (fov / g_fov) * psControllerStickSensScale / lookFactor;
+        float response = psLookIntensityMin;
+#ifdef XR_PLATFORM_ANDROID
+        if (Core.Params && std::strstr(Core.Params, "-olr"))
+        {
+            response += (psLookIntensityMax - psLookIntensityMin) * psControllerLookAcceleration * state.magnitude * state.magnitude;
+            if (IsZoomAimingMode()) response *= psControllerAimSensScale;
+        }
+#endif
+        const float scale  = Device.fTimeDeltaReal * response * (fov / g_fov) * psControllerStickSensScale / lookFactor;
         const float scaleX = scale * psControllerStickSensX;
         const float scaleY = scale * psControllerStickSensY;
 
@@ -512,7 +520,15 @@ void CActor::IR_OnControllerHold(int cmd, const ControllerAxisState& state)
         const auto fov = cam_Active()->f_fov;
         const float lookFactor = GetLookFactor();
 
-        const float scale  = Device.fTimeDeltaReal * intensity * (fov / g_fov) * psControllerStickSensScale / lookFactor;
+        float response = intensity;
+#ifdef XR_PLATFORM_ANDROID
+        if (Core.Params && std::strstr(Core.Params, "-olr"))
+        {
+            response = psLookIntensityMin + (psLookIntensityMax - psLookIntensityMin) * psControllerLookAcceleration * state.magnitude * state.magnitude;
+            if (IsZoomAimingMode()) response *= psControllerAimSensScale;
+        }
+#endif
+        const float scale  = Device.fTimeDeltaReal * response * (fov / g_fov) * psControllerStickSensScale / lookFactor;
         const float scaleX = scale * psControllerStickSensX;
         const float scaleY = scale * psControllerStickSensY;
 

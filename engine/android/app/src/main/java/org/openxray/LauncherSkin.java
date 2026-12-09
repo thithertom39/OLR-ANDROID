@@ -199,7 +199,7 @@ final class LauncherSkin {
                     atlas = optionsPanel;
                     leftSlice = 20; topSlice = 34; rightSlice = 11; bottomSlice = 16;
                 } else {
-                    atlas = panelId == R.id.launcher_touch_panel ? touchPanel : mainPanel;
+                    atlas = (panelId == R.id.launcher_touch_panel || panelId == R.id.launcher_gamepad_panel) ? touchPanel : mainPanel;
                     leftSlice = 28; topSlice = 45; rightSlice = 17; bottomSlice = 16;
                 }
                 view.setBackground(new DdsAtlasPanel(atlas, view.getResources(),
@@ -234,11 +234,11 @@ final class LauncherSkin {
                     // Path: text centered across the ui_frame panel.
                     // Touch: beam occupies the LEFT portion of ui_common3.
                     if (parentId == R.id.launcher_path_panel ||
-                            parentId == R.id.launcher_touch_panel) {
+                            parentId == R.id.launcher_touch_panel || parentId == R.id.launcher_gamepad_panel) {
                         ViewGroup.LayoutParams params = text.getLayoutParams();
                         params.width = ViewGroup.LayoutParams.MATCH_PARENT;
                         text.setLayoutParams(params);
-                        text.setTranslationX(parentId == R.id.launcher_touch_panel ?
+                        text.setTranslationX((parentId == R.id.launcher_touch_panel || parentId == R.id.launcher_gamepad_panel) ?
                                 -dp(view, 32) : 0f);
                     } else if (parentId == R.id.launcher_options_panel) {
                         ViewGroup.LayoutParams params = text.getLayoutParams();

@@ -10,6 +10,8 @@
 #include <locale>
 #ifdef XR_PLATFORM_ANDROID
 #include <SDL_system.h>
+#include <cstdlib>
+#include <cstring>
 #endif
 
 CInput* pInput = nullptr;
@@ -46,6 +48,8 @@ ENGINE_API Flags32 psMouseInvert = {};
 ENGINE_API float psControllerStickSensX = 0.12f;
 ENGINE_API float psControllerStickSensY = 0.7f;
 ENGINE_API float psControllerStickSensScale = 1.f;
+ENGINE_API float psControllerAimSensScale = 0.65f;
+ENGINE_API float psControllerLookAcceleration = 0.5f;
 ENGINE_API float psControllerStickInnerDeadZone = 0.15f;
 ENGINE_API float psControllerStickOuterDeadZone = 0.96f;
 ENGINE_API float psControllerStickAngularDeadZone = 0.95f;
@@ -427,9 +431,44 @@ bool ControllerState::attitude_changed() const
     return gyroscope.similar(Fvector{ 0.f, 0.f, 0.f }, psControllerSensorDeadZone);
 }
 
+#ifdef XR_PLATFORM_ANDROID
+void CInput::ApplyAndroidPadSettings()
+{
+    if (padSettingsApplied) return;
+    padSettingsApplied = true;
+    if (!Core.Params || !std::strstr(Core.Params, "-olr")) return;
+
+    const auto option = [](const char* name, int fallback, int min, int max)
+    {
+        const char* pos = std::strstr(Core.Params, name);
+        if (!pos) return fallback;
+        pos += std::strlen(name);
+        char* end = nullptr;
+        const long value = std::strtol(pos, &end, 10);
+        if (end == pos) return fallback;
+        return static_cast<int>(value < min ? min : (value > max ? max : value));
+    };
+    psControllerStickSensX = 0.12f * option("-pad_x ", 100, 10, 300) / 100.f;
+    psControllerStickSensY = 0.7f * option("-pad_y ", 100, 10, 300) / 100.f;
+    psControllerAimSensScale = option("-pad_ads ", 65, 10, 150) / 100.f;
+    psControllerLookAcceleration = option("-pad_accel ", 50, 0, 100) / 100.f;
+    psControllerStickInnerDeadZone = option("-pad_deadzone ", 15, 0, 35) / 100.f;
+    psControllerStickOuterDeadZone = 0.96f;
+    padRumbleEnabled = option("-pad_rumble ", 1, 0, 1) != 0;
+    psControllerFlags.set(ControllerInvertY, option("-pad_invert_y ", 0, 0, 1) != 0);
+    const bool gyro = option("-pad_gyro ", 0, 0, 1) != 0;
+    psControllerFlags.set(ControllerEnableSensors, gyro);
+    for (auto* controller : controllers)
+        SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_GYRO, gyro ? SDL_TRUE : SDL_FALSE);
+}
+#endif
+
 void CInput::ControllerUpdate()
 {
     ZoneScoped;
+#ifdef XR_PLATFORM_ANDROID
+    ApplyAndroidPadSettings();
+#endif
 
     constexpr int ControllerButtonToKey[] =
     {
@@ -976,6 +1015,9 @@ bool CInput::IsExclusiveMode() const
 
 void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (!padRumbleEnabled || !IsCurrentInputTypeController()) return;
+#endif
     const u16 s1_rumble = iFloor(u16(-1) * clampr(s1, 0.0f, 1.0f));
     const u16 s2_rumble = iFloor(u16(-1) * clampr(s2, 0.0f, 1.0f));
     const u32 duration_ms = duration < 0.f ? 0 : iFloor(duration * 1000.f);
@@ -987,7 +1029,7 @@ void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
         if (controllerState.id != -1)
         {
             const auto controller = SDL_GameControllerFromInstanceID(controllerState.id);
-            SDL_GameControllerRumble(controller, s1_rumble, s2_rumble, duration_ms);
+            if (controller) SDL_GameControllerRumble(controller, s1_rumble, s2_rumble, duration_ms);
         }
         break;
     }
@@ -997,7 +1039,7 @@ void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
         if (controllerState.id != -1)
         {
             const auto controller = SDL_GameControllerFromInstanceID(controllerState.id);
-            SDL_GameControllerRumbleTriggers(controller, s1_rumble, s2_rumble, duration_ms);
+            if (controller) SDL_GameControllerRumbleTriggers(controller, s1_rumble, s2_rumble, duration_ms);
         }
         break;
     }

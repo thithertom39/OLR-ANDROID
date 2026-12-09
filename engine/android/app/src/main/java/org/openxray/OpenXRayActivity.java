@@ -879,6 +879,7 @@ public class OpenXRayActivity extends SDLActivity {
             mTouchOverlay.setControlsScale(scale);
             mTouchOverlay.setLookSensitivity(sens);
             mTouchOverlay.setLookSmoothing(smoothing);
+            mTouchOverlay.setHideTouchForGamepad(intent.getBooleanExtra("extra_pad_hide_touch", true));
         }
 
         android.widget.RelativeLayout.LayoutParams params = new android.widget.RelativeLayout.LayoutParams(

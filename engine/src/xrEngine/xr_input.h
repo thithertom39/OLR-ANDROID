@@ -204,6 +204,9 @@ private:
     bool uiTouchMoved = false;
     bool uiTouchContextClick = false;
     void TouchUpdate();
+    bool padSettingsApplied = false;
+    bool padRumbleEnabled = true;
+    void ApplyAndroidPadSettings();
 #endif
     void KeyUpdate();
     void ControllerUpdate();

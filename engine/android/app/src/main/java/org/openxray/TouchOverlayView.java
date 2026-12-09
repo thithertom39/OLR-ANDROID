@@ -161,6 +161,12 @@ public class TouchOverlayView extends View {
     private int mWheelPointerId = -1;
     private int mWheelSelection = -1;
     private boolean mGamepadActive;
+    private boolean mHideTouchForGamepad = true;
+
+    public void setHideTouchForGamepad(boolean hide) {
+        mHideTouchForGamepad = hide;
+        invalidate();
+    }
     private int mGamepadWheel = -2;
 
     public void setGamepadActive(boolean active) {
@@ -793,7 +799,7 @@ public class TouchOverlayView extends View {
         super.onDraw(canvas);
         if (!mInitialized) return;
 
-        if (mGamepadActive) {
+        if (mGamepadActive && mHideTouchForGamepad) {
             if (mGamepadWheel >= -1) {
                 RadialWeaponWheel.draw(canvas, getWidth(), getHeight(),
                         getWidth() * 0.54f, getHeight() * 0.48f,
@@ -811,10 +817,10 @@ public class TouchOverlayView extends View {
             mSkin.drawButton(canvas, btn.bounds, btn.label, mOverlayAlpha,
                     btn.isPressed || ("wheel".equals(btn.id) && mWheelPointerId != -1));
         }
-        if (mWheelPointerId != -1) {
+        if (mWheelPointerId != -1 || (mGamepadActive && mGamepadWheel >= -1)) {
             RadialWeaponWheel.draw(canvas, getWidth(), getHeight(),
                     getWidth() * 0.54f, getHeight() * 0.48f,
-                    mWheelSelection, mOverlayAlpha, mSkin);
+                    mWheelPointerId != -1 ? mWheelSelection : mGamepadWheel, mOverlayAlpha, mSkin);
         }
     }
 }

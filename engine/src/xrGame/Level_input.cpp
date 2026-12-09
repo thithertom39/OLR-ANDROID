@@ -54,6 +54,9 @@ bool padRightNeedsNeutral = false;
 int padWheelSector = -1;
 int padWheelDevice = -1;
 int padHeldKeys[XR_CONTROLLER_BUTTON_COUNT]{};
+bool padViewPending = false;
+u32 padViewPressedAt = 0;
+int padViewDevice = -1;
 
 bool OlrPadEnabled()
 {
@@ -191,7 +194,12 @@ void CLevel::IR_OnMouseWheel(float x, float y)
     }
 }
 
-void CLevel::IR_OnMousePress(int btn) { IR_OnKeyboardPress(btn); }
+void CLevel::IR_OnMousePress(int btn) {
+#ifdef XR_PLATFORM_ANDROID
+    if (padWheelOpen) ClosePadWheel(true);
+#endif
+    IR_OnKeyboardPress(btn);
+}
 void CLevel::IR_OnMouseRelease(int btn) { IR_OnKeyboardRelease(btn); }
 void CLevel::IR_OnMouseHold(int btn) { IR_OnKeyboardHold(btn); }
 
@@ -253,7 +261,7 @@ extern float g_separate_radius;
 void CLevel::IR_OnKeyboardPress(int key)
 {
 #ifdef XR_PLATFORM_ANDROID
-    if (padWheelOpen && key == SDL_SCANCODE_ESCAPE) ClosePadWheel(true);
+    if (padWheelOpen && (key == SDL_SCANCODE_ESCAPE || !pInput->IsCurrentInputTypeController())) ClosePadWheel(true);
 #endif
     if (Device.dwPrecacheFrame)
         return;
@@ -692,6 +700,14 @@ void CLevel::IR_OnControllerPress(int key, const ControllerAxisState& state)
             && CurrentGameUI() && !CurrentGameUI()->TopInputReceiver() && g_actor && g_actor->g_Alive();
         if (!playing && padWheelOpen)
             ClosePadWheel(true);
+        if (key == XR_CONTROLLER_BUTTON_BACK && playing)
+        {
+            if (padWheelOpen) ClosePadWheel(true);
+            padViewPending = true;
+            padViewPressedAt = Device.dwTimeContinual;
+            padViewDevice = pInput->iGetAsyncControllerState().id;
+            return;
+        }
         if (key == XR_CONTROLLER_BUTTON_LEFTSHOULDER && playing)
         {
             padWheelOpen = true;
@@ -761,6 +777,17 @@ void CLevel::IR_OnControllerRelease(int key, const ControllerAxisState& state)
 #ifdef XR_PLATFORM_ANDROID
     if (OlrPadEnabled())
     {
+        if (key == XR_CONTROLLER_BUTTON_BACK && padViewPending)
+        {
+            padViewPending = false;
+            if (padViewDevice == pInput->iGetAsyncControllerState().id && bReady && !g_bDisableAllInput
+                && !Device.Paused() && CurrentGameUI() && !CurrentGameUI()->TopInputReceiver())
+            {
+                IR_OnKeyboardPress(SDL_SCANCODE_I);
+                IR_OnKeyboardRelease(SDL_SCANCODE_I);
+            }
+            return;
+        }
         if (key == XR_CONTROLLER_BUTTON_LEFTSHOULDER && padWheelOpen)
         {
             const int sector = padWheelSector;
@@ -841,6 +868,19 @@ void CLevel::IR_OnControllerHold(int key, const ControllerAxisState& state)
             || CurrentGameUI()->TopInputReceiver() || !g_actor || !g_actor->g_Alive()
             || padWheelDevice != pInput->iGetAsyncControllerState().id))
             ClosePadWheel(true);
+        if (key == XR_CONTROLLER_BUTTON_BACK && padViewPending)
+        {
+            if (g_bDisableAllInput || Device.Paused() || !CurrentGameUI() || CurrentGameUI()->TopInputReceiver()
+                || padViewDevice != pInput->iGetAsyncControllerState().id)
+                padViewPending = false;
+            else if (Device.dwTimeContinual - padViewPressedAt >= 500u)
+            {
+                padViewPending = false;
+                IR_OnKeyboardPress(SDL_SCANCODE_P);
+                IR_OnKeyboardRelease(SDL_SCANCODE_P);
+            }
+            return;
+        }
         if (key == XR_CONTROLLER_BUTTON_LEFTSHOULDER && padWheelOpen)
             return;
         if (key == XR_CONTROLLER_AXIS_RIGHT && (padWheelOpen || padRightNeedsNeutral))
@@ -962,6 +1002,7 @@ void CLevel::IR_OnDeactivate()
 {
 #ifdef XR_PLATFORM_ANDROID
     ClosePadWheel(false);
+    padViewPending = false;
     for (int& mapped : padHeldKeys) mapped = 0;
 #endif
     if (CUIGameCustom* ui = CurrentGameUI())

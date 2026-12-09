@@ -52,6 +52,8 @@ ENGINE_API extern Flags32 psMouseInvert;
 ENGINE_API extern float psControllerStickSensX;
 ENGINE_API extern float psControllerStickSensY;
 ENGINE_API extern float psControllerStickSensScale;
+ENGINE_API extern float psControllerAimSensScale;
+ENGINE_API extern float psControllerLookAcceleration;
 ENGINE_API extern float psControllerStickInnerDeadZone;
 ENGINE_API extern float psControllerStickOuterDeadZone;
 ENGINE_API extern float psControllerStickAngularDeadZone;

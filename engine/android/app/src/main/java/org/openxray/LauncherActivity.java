@@ -371,6 +371,7 @@ public class LauncherActivity extends AppCompatActivity {
         mSeekTouchScale = findViewById(R.id.seek_touch_scale);
         mLabelTouchSmoothing = findViewById(R.id.label_touch_smoothing);
         mSeekTouchSmoothing = findViewById(R.id.seek_touch_smoothing);
+        setupGamepadSettings();
 
         mBtnEditTouchLayout = findViewById(R.id.btn_edit_touch_layout);
 
@@ -586,6 +587,43 @@ public class LauncherActivity extends AppCompatActivity {
             mSpinnerRenderBackend.setSelection(backendIndex);
             updateRenderBackendStatus();
         }
+    }
+
+    private void bindPadSlider(int seekId, int labelId, String key, String title, int defaultValue, int minimum) {
+        SeekBar seek = findViewById(seekId);
+        TextView label = findViewById(labelId);
+        int value = Math.max(minimum, Math.min(seek.getMax(), mPrefs.getInt(key, defaultValue)));
+        seek.setProgress(value);
+        label.setText(String.format(Locale.US, "%s: %d%%", title, value));
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                int val = Math.max(minimum, progress);
+                label.setText(String.format(Locale.US, "%s: %d%%", title, val));
+                if (fromUser) mPrefs.edit().putInt(key, val).apply();
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                if (bar.getProgress() < minimum) bar.setProgress(minimum);
+            }
+        });
+    }
+
+    private void bindPadCheck(int id, String key, boolean defaultValue) {
+        CheckBox check = findViewById(id);
+        check.setChecked(mPrefs.getBoolean(key, defaultValue));
+        check.setOnCheckedChangeListener((button, checked) -> mPrefs.edit().putBoolean(key, checked).apply());
+    }
+
+    private void setupGamepadSettings() {
+        bindPadSlider(R.id.seek_pad_sens_x, R.id.label_pad_sens_x, "pad_sens_x", "Horizontal sensitivity", 100, 10);
+        bindPadSlider(R.id.seek_pad_sens_y, R.id.label_pad_sens_y, "pad_sens_y", "Vertical sensitivity", 100, 10);
+        bindPadSlider(R.id.seek_pad_ads, R.id.label_pad_ads, "pad_ads", "Aim sensitivity", 65, 10);
+        bindPadSlider(R.id.seek_pad_acceleration, R.id.label_pad_acceleration, "pad_acceleration", "Look acceleration", 50, 0);
+        bindPadSlider(R.id.seek_pad_deadzone, R.id.label_pad_deadzone, "pad_deadzone", "Stick dead zone", 15, 0);
+        bindPadCheck(R.id.check_pad_hide_touch, "pad_hide_touch", true);
+        bindPadCheck(R.id.check_pad_rumble, "pad_rumble", true);
+        bindPadCheck(R.id.check_pad_invert_y, "pad_invert_y", false);
+        bindPadCheck(R.id.check_pad_gyro, "pad_gyro", false);
     }
 
     private void savePreferences() {
@@ -975,6 +1013,13 @@ public class LauncherActivity extends AppCompatActivity {
         StringBuilder argsBuilder = new StringBuilder();
 
         argsBuilder.append("-soc -olr -nosplash ");
+        argsBuilder.append(String.format(Locale.US,
+                "-pad_x %d -pad_y %d -pad_ads %d -pad_accel %d -pad_deadzone %d -pad_rumble %d -pad_invert_y %d -pad_gyro %d ",
+                mPrefs.getInt("pad_sens_x", 100), mPrefs.getInt("pad_sens_y", 100),
+                mPrefs.getInt("pad_ads", 65), mPrefs.getInt("pad_acceleration", 50),
+                mPrefs.getInt("pad_deadzone", 15), mPrefs.getBoolean("pad_rumble", true) ? 1 : 0,
+                mPrefs.getBoolean("pad_invert_y", false) ? 1 : 0,
+                mPrefs.getBoolean("pad_gyro", false) ? 1 : 0));
 
         // OpenGL (-rgl) is always enabled
         argsBuilder.append("-rgl ");
@@ -1056,6 +1101,7 @@ public class LauncherActivity extends AppCompatActivity {
         gameIntent.putExtra("extra_touch_opacity", opacity);
         gameIntent.putExtra("extra_touch_scale", scale);
         gameIntent.putExtra("extra_touch_smoothing", mSeekTouchSmoothing.getProgress());
+        gameIntent.putExtra("extra_pad_hide_touch", mPrefs.getBoolean("pad_hide_touch", true));
 
         startActivity(gameIntent);
     }
