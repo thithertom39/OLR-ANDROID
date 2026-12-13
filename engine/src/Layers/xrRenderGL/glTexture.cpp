@@ -8,6 +8,7 @@
 
 #include <gli/gli.hpp>
 #include <chrono>
+#include <memory>
 
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
@@ -500,15 +501,15 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
     const size_t largestImageBytes = streaming ? size_t(tex_extent.x) * size_t(tex_extent.y) * 4 : 0;
     const bool fitsBlockRow = size_t(tex_extent.x) <= bandBufferLimit / (4 * 4);
     bool bandedUpload = bandBufferLimit && streaming && use_storage && fitsBlockRow && largestImageBytes > bandBufferLimit;
-    xr_vector<u8> decodedImage;
-    if (streaming)
-        decodedImage.resize(bandedUpload ? bandBufferLimit : largestImageBytes);
+    size_t decodedImageBytes = bandedUpload ? bandBufferLimit : largestImageBytes;
+    // The decoder writes every texel in each upload, including partial blocks.
+    std::unique_ptr<u8[]> decodedImage(decodedImageBytes ? new u8[decodedImageBytes] : nullptr);
     double streamedDecodeMs = 0;
     unsigned bandUploadCalls = 0;
     const auto decodeRows = [&](size_t face, size_t level, u32 firstRow, u32 rows) {
         loadTrace.mark(ft::TextureLoadPhase::Decode, static_cast<int>(face), static_cast<int>(level));
         const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
-        fast_dxt_rows(streamDecode, texture, face, level, firstRow, rows, decodedImage.data());
+        fast_dxt_rows(streamDecode, texture, face, level, firstRow, rows, decodedImage.get());
         if (audit)
             streamedDecodeMs += std::chrono::duration<double, std::milli>(LoadClock::now() - decodeBegin).count();
     };
@@ -534,7 +535,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
                         decodeRows(face, level, y, rows);
                         loadTrace.mark(ft::TextureLoadPhase::Upload, static_cast<int>(face), static_cast<int>(level));
                         glTexSubImage2D(sub_target, static_cast<GLint>(level), 0, y, tex_level_extent.x, rows,
-                            format.External, format.Type, decodedImage.data());
+                            format.External, format.Type, decodedImage.get());
                         ++bandUploadCalls;
                         error = glGetError();
                         if (error != GL_NO_ERROR)
@@ -549,14 +550,15 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
                         error, fn, face, level);
                     bandedUpload = false;
                     // The failed band's contents are unused. Release it before allocating the full mip.
-                    xr_vector<u8>().swap(decodedImage);
-                    decodedImage.resize(largestImageBytes);
+                    decodedImage.reset();
+                    decodedImageBytes = largestImageBytes;
+                    decodedImage.reset(new u8[decodedImageBytes]);
                 }
                 const void* data = texture.data(layer, face, level);
                 if (streaming)
                 {
                     decodeRows(face, level, 0, tex_level_extent.y);
-                    data = decodedImage.data();
+                    data = decodedImage.get();
                 }
                 loadTrace.mark(ft::TextureLoadPhase::Upload, static_cast<int>(face), static_cast<int>(level));
 
@@ -701,7 +703,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
         total.decodeMs += decodeMs;
         total.uploadMs += uploadMs;
         // Client-side reader/GLI payloads only; excludes driver and allocator overhead.
-        const size_t decodedBytes = streaming ? decodedImage.size() : cpuDecoded ? texture.size() : 0;
+        const size_t decodedBytes = streaming ? decodedImageBytes : cpuDecoded ? texture.size() : 0;
         const size_t peakBytes = encodedBytes + std::max(imgSize, decodedBytes);
         total.maxClientBytes = std::max(total.maxClientBytes, peakBytes);
         if (readMs + decodeMs + uploadMs >= 50 || errors)
@@ -709,7 +711,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
                 fn, readMs, decodeMs, uploadMs, peakBytes, errors);
         if (bandUploadCalls)
             Msg("* [gles_texture_audit] band upload %s calls=%u limit_bytes=%zu scratch_bytes=%zu",
-                fn, bandUploadCalls, bandBufferLimit, decodedImage.size());
+                fn, bandUploadCalls, bandBufferLimit, decodedImageBytes);
         if (total.count == 1 || total.count % 128 == 0)
             Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u streamed=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
                 "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u band_upload_calls=%llu",
