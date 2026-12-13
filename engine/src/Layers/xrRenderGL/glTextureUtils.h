@@ -6,7 +6,14 @@ namespace xray::render::RENDER_NAMESPACE
 {
 namespace glTextureUtils
 {
-GLenum ConvertTextureFormat(D3DFORMAT dx9FMT);
+struct TextureFormat
+{
+    GLenum internal;
+    GLenum external;
+    GLenum type;
+};
+
+TextureFormat ConvertTextureFormat(D3DFORMAT dx9FMT);
 } // namespace glTextureUtils
 } // namespace xray::render::RENDER_NAMESPACE
 

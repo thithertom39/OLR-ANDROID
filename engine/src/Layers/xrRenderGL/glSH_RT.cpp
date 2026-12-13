@@ -7,6 +7,25 @@
 
 namespace xray::render::RENDER_NAMESPACE
 {
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+namespace
+{
+GLenum ReadRenderTargetError()
+{
+    GLenum result = GL_NO_ERROR;
+    for (unsigned i = 0; i < 16; ++i)
+    {
+        const GLenum error = glGetError();
+        if (error == GL_NO_ERROR)
+            break;
+        if (result == GL_NO_ERROR || error == GL_OUT_OF_MEMORY)
+            result = error;
+    }
+    return result;
+}
+} // namespace
+#endif
+
 CRT::~CRT()
 {
     destroy();
@@ -52,21 +71,88 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount /*= 1*/
         max_height = max_width;
     }
 
-    // Check width-and-height of render target surface
-    // XXX: While seemingly silly, assert w/h are positive?
-    if (w > u32(max_width)) return;
-    if (h > u32(max_height)) return;
-
     RImplementation.Resources->Evict();
 
     target = (SampleCount > 1) ? GL_TEXTURE_2D_MULTISAMPLE : GL_TEXTURE_2D;
+    const auto format = glTextureUtils::ConvertTextureFormat(fmt);
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+    const auto failAllocation = [&](pcstr stage, GLenum error) {
+        if (pRT)
+            GLTextureBindings::DeleteTextures(1, &pRT);
+        string256 message;
+        xr_sprintf(message, "GLES render target '%s': %s failed (error=0x%x, %ux%u, format=0x%x, samples=%u)",
+            Name, stage, error, w, h, format.internal, SampleCount);
+        xrDebug::DoExit(message);
+    };
+    if (!w || !h || w > u32(max_width) || h > u32(max_height))
+        failAllocation("size validation", GL_INVALID_VALUE);
+    if (format.internal == GL_NONE)
+        failAllocation("format validation", GL_INVALID_ENUM);
+    if (SampleCount > 1 && !glTexStorage2DMultisample)
+        failAllocation("multisample support check", GL_INVALID_OPERATION);
+
+    const GLenum precedingError = ReadRenderTargetError();
+    if (precedingError == GL_OUT_OF_MEMORY)
+        failAllocation("preceding GL commands", precedingError);
+    if (precedingError != GL_NO_ERROR)
+        Msg("! GLES error 0x%x before render target creation for '%s'", precedingError, Name);
+
+    const auto bindNewTexture = [&]() {
+        glGenTextures(1, &pRT);
+        if (!pRT)
+            failAllocation("texture creation", ReadRenderTargetError());
+        GLTextureBindings::Bind(target, pRT);
+        const GLenum error = ReadRenderTargetError();
+        if (error != GL_NO_ERROR)
+            failAllocation("texture binding", error);
+    };
+    bindNewTexture();
+
+    if (SampleCount > 1)
+    {
+        glTexStorage2DMultisample(target, SampleCount, format.internal, w, h, GL_FALSE);
+        const GLenum error = ReadRenderTargetError();
+        if (error != GL_NO_ERROR)
+            failAllocation("multisample texture storage", error);
+    }
+    else
+    {
+        glTexStorage2D(target, 1, format.internal, w, h);
+        const GLenum error = ReadRenderTargetError();
+        const bool canRetry = error == GL_INVALID_ENUM || error == GL_INVALID_VALUE || error == GL_INVALID_OPERATION;
+        if (canRetry)
+        {
+            Msg("! GLES immutable storage rejected for render target '%s' (0x%x), retrying with the same format",
+                Name, error);
+            GLTextureBindings::DeleteTextures(1, &pRT);
+            pRT = 0;
+            bindNewTexture();
+
+            GLint unpackBuffer = 0;
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpackBuffer);
+            if (unpackBuffer)
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+            glTexImage2D(target, 0, format.internal, w, h, 0, format.external, format.type, nullptr);
+            if (unpackBuffer)
+                glBindBuffer(GL_PIXEL_UNPACK_BUFFER, unpackBuffer);
+            glTexParameteri(target, GL_TEXTURE_MAX_LEVEL, 0);
+            const GLenum retryError = ReadRenderTargetError();
+            if (retryError != GL_NO_ERROR)
+                failAllocation("mutable texture storage", retryError);
+        }
+        else if (error != GL_NO_ERROR)
+            failAllocation("immutable texture storage", error);
+    }
+#else
+    if (w > u32(max_width) || h > u32(max_height)) return;
+
     glGenTextures(1, &pRT);
     GLTextureBindings::Bind(target, pRT);
     if (SampleCount > 1)
-        CHK_GL(glTexImage2DMultisample(GL_TEXTURE_2D_MULTISAMPLE, SampleCount, glTextureUtils::ConvertTextureFormat(fmt), w,
-        h, GL_FALSE));
+        CHK_GL(glTexImage2DMultisample(target, SampleCount, format.internal, w, h, GL_FALSE));
     else
-        CHK_GL(glTexStorage2D(GL_TEXTURE_2D, 1, glTextureUtils::ConvertTextureFormat(fmt), w, h));
+        CHK_GL(glTexStorage2D(target, 1, format.internal, w, h));
+#endif
 
     pTexture = RImplementation.Resources->_CreateTexture(Name);
     pTexture->surface_set(target, pRT, w, h);
