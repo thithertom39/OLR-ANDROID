@@ -92,6 +92,14 @@ void fast_dxt_level(FastDxtKind kind, const u8* src, u8* dst, u32 w, u32 h, size
     }
 }
 
+void fast_dxt_image(FastDxtKind kind, const gli::texture& src, size_t face, size_t level, u8* dst)
+{
+    const u32 w = u32(src.extent(level).x);
+    const u32 h = u32(src.extent(level).y);
+    fast_dxt_level(kind, static_cast<const u8*>(src.data(0, face, level)), dst, w, h,
+        (size_t(w) + 3) / 4, kind == FastDxtKind::BC1 ? 8 : 16, size_t(w) * 4);
+}
+
 gli::texture fast_dxt_decode(const gli::texture& src)
 {
     const FastDxtKind kind = fast_dxt_kind(src.format());
@@ -100,7 +108,7 @@ gli::texture fast_dxt_decode(const gli::texture& src)
     if (src.target() != gli::TARGET_2D && src.target() != gli::TARGET_CUBE)
         return gli::texture();
 
-    const size_t blockBytes = (kind == FastDxtKind::BC1) ? 8 : 16;
+
     const gli::texture2d::extent_type baseExtent((gli::texture::size_type)src.extent().x, (gli::texture::size_type)src.extent().y);
     const gli::format decodedFormat = gli::is_srgb(src.format()) ?
         gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8;
@@ -114,12 +122,7 @@ gli::texture fast_dxt_decode(const gli::texture& src)
     {
         for (gli::texture::size_type level = 0; level < dst.levels(); ++level)
         {
-            const u32 w = (u32)dst.extent(level).x;
-            const u32 h = (u32)dst.extent(level).y;
-            const size_t dstPitch = size_t(w) * 4;
-            const size_t srcRowBlocks = (size_t(w) + 3) / 4;
-            fast_dxt_level(kind, (const u8*)src.data(0, face, level), (u8*)dst.data(0, face, level),
-                w, h, srcRowBlocks, blockBytes, dstPitch);
+            fast_dxt_image(kind, src, face, level, static_cast<u8*>(dst.data(0, face, level)));
         }
     }
     return dst;
@@ -241,6 +244,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
+    FastDxtKind streamDecode = FastDxtKind::None;
 
     u32 mip_cnt = u32(-1); // XXX: write to it when reading with GLI!
 
@@ -257,10 +261,21 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
 #endif
         // Fast path: bcdec decodes DXT1/3/5 blocks an order of magnitude
         // faster than gli's per-texel convert. Toggle via r__fast_dxt.
+        const bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr &&
+            (texture.target() == gli::TARGET_2D || texture.target() == gli::TARGET_CUBE);
         gli::texture fast;
         if (ps_r__fast_dxt)
-            fast = fast_dxt_decode(texture);
-        if (!fast.empty())
+        {
+            if (streamDxt)
+                streamDecode = fast_dxt_kind(sourceFormat);
+            if (streamDecode == FastDxtKind::None)
+                fast = fast_dxt_decode(texture);
+        }
+        if (streamDecode != FastDxtKind::None)
+        {
+            cpuDecoded = true;
+        }
+        else if (!fast.empty())
         {
             texture = fast;
             cpuDecoded = true;
@@ -302,7 +317,12 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
     gli::gl GL(gli::gl::PROFILE_GL33);
 #endif
 
-    gli::gl::format const format = GL.translate(texture.format(), texture.swizzles());
+    const bool streaming = streamDecode != FastDxtKind::None;
+    const gli::format uploadFormat = streaming ?
+        (gli::is_srgb(texture.format()) ? gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8) :
+        texture.format();
+    const bool compressedUpload = gli::is_compressed(uploadFormat);
+    gli::gl::format const format = GL.translate(uploadFormat, texture.swizzles());
     GLenum target = GL.translate(texture.target());
 
     const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};
@@ -366,6 +386,12 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         break;
     }
 
+    // Client uploads consume the input before returning, so one image buffer
+    // is enough for every face and mip. GPU storage and the upload order are unchanged.
+    xr_vector<u8> decodedImage;
+    if (streaming)
+        decodedImage.resize(size_t(tex_extent.x) * size_t(tex_extent.y) * 4);
+    double streamedDecodeMs = 0;
     for (size_t layer = 0; layer < texture.layers(); ++layer)
     {
         for (size_t face = 0; face < texture.faces(); ++face)
@@ -382,7 +408,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                 case gli::TARGET_2D:
                 case gli::TARGET_CUBE:
                 {
-                    if (gli::is_compressed(texture.format()))
+                    if (compressedUpload)
                     {
                         if (use_storage)
                         {
@@ -407,19 +433,29 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                     }
                     else
                     {
+                        const void* data = texture.data(layer, face, level);
+                        if (streaming)
+                        {
+                            const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+                            fast_dxt_image(streamDecode, texture, face, level, decodedImage.data());
+                            if (audit)
+                                streamedDecodeMs += std::chrono::duration<double, std::milli>(
+                                    LoadClock::now() - decodeBegin).count();
+                            data = decodedImage.data();
+                        }
                         if (use_storage)
                         {
                             glTexSubImage2D(sub_target, static_cast<GLint>(level),
                                         0, 0, tex_level_extent.x, tex_level_extent.y,
                                         format.External, format.Type,
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         else
                         {
                             glTexImage2D(sub_target, static_cast<GLint>(level),
                                         format.Internal, tex_level_extent.x, tex_level_extent.y,
                                         0, format.External, format.Type,
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         err = glGetError();
                         if (err != GL_NO_ERROR)
@@ -434,7 +470,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                 case gli::TARGET_3D:
                 case gli::TARGET_CUBE_ARRAY:
                 {
-                    if (gli::is_compressed(texture.format()))
+                    if (compressedUpload)
                     {
                         if (use_storage)
                         {
@@ -503,8 +539,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
             return std::chrono::duration<double, std::milli>(end - begin).count();
         };
         const double readMs = ms(readBegin, readEnd);
-        const double decodeMs = cpuDecoded ? ms(readEnd, uploadBegin) : 0;
-        const double uploadMs = ms(uploadBegin, LoadClock::now());
+        const double decodeMs = streaming ? streamedDecodeMs : cpuDecoded ? ms(readEnd, uploadBegin) : 0;
+        const double uploadMs = ms(uploadBegin, LoadClock::now()) - streamedDecodeMs;
         ++total.count;
         total.decoded += cpuDecoded;
         total.errors += errors;
@@ -512,7 +548,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         total.decodeMs += decodeMs;
         total.uploadMs += uploadMs;
         // Client-side reader/GLI payloads only; excludes driver and allocator overhead.
-        const size_t peakBytes = encodedBytes + std::max(img_size, cpuDecoded ? texture.size() : 0);
+        const size_t decodedBytes = streaming ? decodedImage.size() : cpuDecoded ? texture.size() : 0;
+        const size_t peakBytes = encodedBytes + std::max(img_size, decodedBytes);
         total.maxClientBytes = std::max(total.maxClientBytes, peakBytes);
         if (readMs + decodeMs + uploadMs >= 50 || errors)
             Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
