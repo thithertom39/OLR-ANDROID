@@ -12,6 +12,8 @@ import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
+import java.io.IOException;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -20,7 +22,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Detects game crashes from a previous run and builds anonymous reports.
+ * Collects diagnostics for unexpected exits from a previous game session.
  *
  * <p>How it works: {@link org.openxray.OpenXRayActivity} writes a small marker
  * file when the game starts and deletes it in {@code onDestroy()}. A native
@@ -31,11 +33,7 @@ import java.util.Locale;
  * keyword in the rotated {@code *.bkp} logs) means the previous session
  * ended unexpectedly and a dialog should be shown.</p>
  *
- * <p>Sending is intentionally browser-based: gitreports.com has no upload API
- * and requires solving a CAPTCHA, so the app opens
- * {@code https://gitreports.com/issue/OWNER/REPO?details=...} with a truncated
- * report (engine log tail + logcat tail). Full logs go through the Android
- * share sheet / clipboard.</p>
+ * <p>The Android exit trace is opened only when the user exports a diagnostic ZIP.</p>
  */
 public final class CrashReporter {
 
@@ -83,6 +81,27 @@ public final class CrashReporter {
         public long markerTime;
         public int sessionPid;
         public String platformExit;
+        PlatformExit exitEvidence;
+    }
+
+    private interface ExitTrace {
+        InputStream open() throws IOException;
+    }
+
+    static final class PlatformExit {
+        final String description;
+        final String traceName;
+        private final ExitTrace trace;
+
+        private PlatformExit(String description, String traceName, ExitTrace trace) {
+            this.description = description;
+            this.traceName = traceName;
+            this.trace = trace;
+        }
+
+        InputStream openTrace() throws IOException {
+            return trace.open();
+        }
     }
 
     // ------------------------------------------------------------------ //
@@ -138,13 +157,16 @@ public final class CrashReporter {
         android.system.Os.rename(marker.getAbsolutePath(), previous.getAbsolutePath());
     }
 
-    static String describeLastKnownExit(Context context, File logDir) {
-        if (Build.VERSION.SDK_INT < 30) return null;
+    static PlatformExit findLastKnownExit(Context context, File logDir) {
+        if (Build.VERSION.SDK_INT < 30 || logDir == null) return null;
+        long newerSessionStarted = Long.MAX_VALUE;
         for (String name : new String[]{MARKER_NAME, PREVIOUS_MARKER_NAME}) {
             File marker = new File(logDir, name);
             if (!marker.isFile()) continue;
-            String info = describePlatformExit(context, readSessionPid(marker), marker.lastModified());
-            if (info != null) return info;
+            long startedAt = marker.lastModified();
+            PlatformExit exit = findPlatformExit(context, readSessionPid(marker), startedAt, newerSessionStarted);
+            if (exit != null) return exit;
+            if (startedAt > 0) newerSessionStarted = startedAt;
         }
         return null;
     }
@@ -176,7 +198,8 @@ public final class CrashReporter {
                 info.sessionMarker = true;
                 info.markerTime = markerTime;
                 info.sessionPid = readSessionPid(new File(markerDir, MARKER_NAME));
-                info.platformExit = describePlatformExit(context, info.sessionPid, markerTime);
+                info.exitEvidence = findPlatformExit(context, info.sessionPid, markerTime, Long.MAX_VALUE);
+                info.platformExit = info.exitEvidence == null ? null : info.exitEvidence.description;
                 findCrashLine(info);
                 return info;
             }
@@ -207,35 +230,54 @@ public final class CrashReporter {
         return 0;
     }
 
-    private static String describePlatformExit(Context context, int pid, long startedAt) {
-        if (Build.VERSION.SDK_INT < 30 || pid <= 0) return null;
-        ActivityManager activityManager = context.getSystemService(ActivityManager.class);
-        if (activityManager == null) return null;
-        try {
-            for (ApplicationExitInfo exit : activityManager.getHistoricalProcessExitReasons(
-                    context.getPackageName(), pid, 8)) {
-                if (exit.getPid() != pid || exit.getTimestamp() < startedAt) continue;
-                return String.format(Locale.US,
-                        "pid=%d at=%s reason=%s (%d) status=%d importance=%d PSS=%d KiB RSS=%d KiB",
-                        pid, stamp(exit.getTimestamp()), platformExitReason(exit.getReason()), exit.getReason(),
-                        exit.getStatus(), exit.getImportance(), exit.getPss(), exit.getRss());
-            }
-        } catch (RuntimeException e) {
-            AppLog.w("CrashReporter", "Android process exit history unavailable: " + e);
-        }
-        return null;
+    private static PlatformExit findPlatformExit(Context context, int pid, long startedAt, long endedBefore) {
+        if (Build.VERSION.SDK_INT < 30 || pid <= 0 || startedAt <= 0) return null;
+        return ExitHistoryApi30.find(context, pid, startedAt, endedBefore);
     }
 
-    private static String platformExitReason(int reason) {
-        switch (reason) {
-            case ApplicationExitInfo.REASON_ANR: return "ANR";
-            case ApplicationExitInfo.REASON_CRASH: return "Java crash";
-            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "native crash";
-            case ApplicationExitInfo.REASON_LOW_MEMORY: return "low memory";
-            case ApplicationExitInfo.REASON_SIGNALED: return "signal";
-            case ApplicationExitInfo.REASON_USER_REQUESTED: return "user requested";
-            case ApplicationExitInfo.REASON_EXIT_SELF: return "process exit";
-            default: return "other or unknown";
+    @android.annotation.TargetApi(30)
+    private static final class ExitHistoryApi30 {
+        static PlatformExit find(Context context, int pid, long startedAt, long endedBefore) {
+            ActivityManager manager = context.getSystemService(ActivityManager.class);
+            if (manager == null) return null;
+            String processName = android.app.Application.getProcessName();
+            if (processName == null) return null;
+            int uid = android.os.Process.myUid();
+            ApplicationExitInfo match = null;
+            try {
+                for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(context.getPackageName(), pid, 8)) {
+                    long timestamp = exit.getTimestamp();
+                    if (exit.getPid() != pid || exit.getRealUid() != uid || !processName.equals(exit.getProcessName())
+                            || timestamp < startedAt || timestamp >= endedBefore) continue;
+                    // If a PID has been reused, the first exit after this session started belongs to it.
+                    if (match == null || timestamp < match.getTimestamp()) match = exit;
+                }
+            } catch (RuntimeException e) {
+                AppLog.w("CrashReporter", "Android process exit history unavailable: " + e);
+                return null;
+            }
+            if (match == null) return null;
+            int reason = match.getReason();
+            String description = String.format(Locale.US,
+                    "pid=%d at=%s reason=%s (%d) status=%d importance=%d PSS=%d KiB RSS=%d KiB",
+                    pid, stamp(match.getTimestamp()), reasonLabel(reason), reason,
+                    match.getStatus(), match.getImportance(), match.getPss(), match.getRss());
+            String traceName = Build.VERSION.SDK_INT >= 31 && reason == ApplicationExitInfo.REASON_CRASH_NATIVE
+                    ? "android-native-tombstone.pb" : "android-exit.trace";
+            return new PlatformExit(description, traceName, match::getTraceInputStream);
+        }
+
+        private static String reasonLabel(int reason) {
+            switch (reason) {
+                case ApplicationExitInfo.REASON_ANR: return "ANR";
+                case ApplicationExitInfo.REASON_CRASH: return "Java crash";
+                case ApplicationExitInfo.REASON_CRASH_NATIVE: return "native crash";
+                case ApplicationExitInfo.REASON_LOW_MEMORY: return "low memory";
+                case ApplicationExitInfo.REASON_SIGNALED: return "signal";
+                case ApplicationExitInfo.REASON_USER_REQUESTED: return "user requested";
+                case ApplicationExitInfo.REASON_EXIT_SELF: return "process exit";
+                default: return "other or unknown";
+            }
         }
     }
 

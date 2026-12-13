@@ -36,6 +36,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.FileReader;
+import java.io.InputStream;
 import java.util.Locale;
 import java.util.function.Supplier;
 
@@ -55,6 +56,7 @@ public class LauncherActivity extends AppCompatActivity {
     private static final int STORAGE_ACTION_BROWSE = 1;
     private static final int STORAGE_ACTION_PLAY = 2;
     private static final int STORAGE_ACTION_NEW_GAME = 3;
+    private static final long MAX_EXIT_TRACE_BYTES = 8L * 1024 * 1024;
     private int mPendingStorageAction;
     private File mGameFolderBeingChecked;
 
@@ -200,8 +202,9 @@ public class LauncherActivity extends AppCompatActivity {
             b.setMessage(msg.toString())
                 .setPositiveButton("Send report", (d, w) -> sendCrashReportToGitHub(info));
         } else {
+            if (info.exitEvidence != null) msg.append("\nThe ZIP includes the system trace when available.");
             b.setMessage(msg.toString());
-            b.setPositiveButton("Share Zip", (d, w) -> shareLogsZip(info.logDir,
+            b.setPositiveButton("Share Zip", (d, w) -> shareLogsZip(info.logDir, info.exitEvidence,
                     () -> CrashReporter.buildReport(info, this, false)));
         }
         b.setNeutralButton("Copy logs", (d, w) -> copyCrashLogs(info));
@@ -1159,14 +1162,15 @@ public class LauncherActivity extends AppCompatActivity {
             ? new File(pathStr)
             : new File(Environment.getExternalStorageDirectory(), "OpenXRay");
         new Thread(() -> {
-            String preview = buildLogsPreview(logDir);
+            CrashReporter.PlatformExit exit = CrashReporter.findLastKnownExit(this, logDir);
+            String preview = buildLogsPreview(logDir, exit);
             runOnUiThread(() -> {
-                if (!isFinishing() && !isDestroyed()) showLogsDialog(logDir, preview);
+                if (!isFinishing() && !isDestroyed()) showLogsDialog(logDir, exit, preview);
             });
         }, "LogPreview").start();
     }
 
-    private String buildLogsPreview(File logDir) {
+    private String buildLogsPreview(File logDir, CrashReporter.PlatformExit exit) {
         File appLogFile = new File(logDir, "openxray_app.log");
         File logcatFile = new File(logDir, "openxray_logcat.log");
         File appLogBkpFile = new File(logDir, "openxray_app.log.bkp");
@@ -1175,8 +1179,10 @@ public class LauncherActivity extends AppCompatActivity {
 
         StringBuilder content = new StringBuilder();
         content.append("Log directory: ").append(logDir.getAbsolutePath()).append("\n\n");
-        String exitInfo = CrashReporter.describeLastKnownExit(this, logDir);
-        if (exitInfo != null) content.append("Last known Android process exit: ").append(exitInfo).append("\n\n");
+        if (exit != null) {
+            content.append("Last known Android process exit: ").append(exit.description).append('\n')
+                    .append("The ZIP includes the system trace when available.\n\n");
+        }
         File launcherLog = new File(AppLog.launcherLogDirectory(this), "openxray_app.log");
         if (launcherLog.isFile()) {
             content.append("=== [Launcher log] (last 100 lines) ===\n")
@@ -1232,7 +1238,7 @@ public class LauncherActivity extends AppCompatActivity {
         return content.toString();
     }
 
-    private void showLogsDialog(File logDir, String content) {
+    private void showLogsDialog(File logDir, CrashReporter.PlatformExit exit, String content) {
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         TextView tv = new TextView(this);
         tv.setText(content);
@@ -1245,7 +1251,7 @@ public class LauncherActivity extends AppCompatActivity {
         androidx.appcompat.app.AlertDialog.Builder builder = new AlertDialog.Builder(this)
             .setTitle("OpenXRay Logs")
             .setView(sv)
-            .setPositiveButton("Share Zip", (dialog, which) -> shareLogsZip(logDir, () -> content));
+            .setPositiveButton("Share Zip", (dialog, which) -> shareLogsZip(logDir, exit, () -> content));
 
         // Diagnostics upload for "broken but not crashing" reports. Consumes no
         // crash marker: a pending crash stays reportable afterwards.
@@ -1257,11 +1263,11 @@ public class LauncherActivity extends AppCompatActivity {
         builder.show();
     }
 
-    private void shareLogsZip(File logDir, Supplier<String> report) {
+    private void shareLogsZip(File logDir, CrashReporter.PlatformExit exit, Supplier<String> report) {
         new Thread(() -> {
             try {
                 AppLog.flush();
-                File zipFile = createLogsZip(logDir, report.get());
+                File zipFile = createLogsZip(logDir, exit, report.get());
                 Uri uri = androidx.core.content.FileProvider.getUriForFile(
                         this, getPackageName() + ".fileprovider", zipFile);
                 runOnUiThread(() -> {
@@ -1281,7 +1287,7 @@ public class LauncherActivity extends AppCompatActivity {
         }, "LogArchiveExport").start();
     }
 
-    private File createLogsZip(File logDir, String report) throws IOException {
+    private File createLogsZip(File logDir, CrashReporter.PlatformExit exit, String report) throws IOException {
         File cache = new File(getCacheDir(), "diagnostic-exports");
         if (!cache.isDirectory() && !cache.mkdirs() && !cache.isDirectory()) {
             throw new IOException("Cannot create diagnostic export folder: " + cache);
@@ -1320,6 +1326,7 @@ public class LauncherActivity extends AppCompatActivity {
                 }
                 addToZip(zos, new File(logDir, "_appdata_/user.ltx"), "user.ltx", inventory, copyBuffer);
             }
+            if (exit != null) addExitTraceToZip(zos, exit, inventory, copyBuffer);
             addTextToZip(zos, "log-files.txt", inventory.toString());
         } catch (IOException | RuntimeException error) {
             zipFile.delete();
@@ -1335,6 +1342,38 @@ public class LauncherActivity extends AppCompatActivity {
         zos.closeEntry();
     }
 
+    private static void addExitTraceToZip(java.util.zip.ZipOutputStream zos, CrashReporter.PlatformExit exit,
+                                         StringBuilder inventory, byte[] buffer) throws IOException {
+        addTextToZip(zos, "android-process-exit.txt", exit.description + '\n');
+        InputStream input;
+        try {
+            input = exit.openTrace();
+        } catch (IOException | RuntimeException error) {
+            inventory.append(exit.traceName).append(": unavailable: ").append(error.getMessage()).append('\n');
+            return;
+        }
+        if (input == null) {
+            inventory.append(exit.traceName).append(": Android did not provide a trace for this exit\n");
+            return;
+        }
+
+        long copied;
+        try {
+            copied = copyZipEntry(zos, new java.util.zip.ZipEntry(exit.traceName), input, inventory,
+                    buffer, MAX_EXIT_TRACE_BYTES);
+        } finally {
+            try {
+                input.close();
+            } catch (IOException | RuntimeException error) {
+                inventory.append(exit.traceName).append(": input close failed: ").append(error.getMessage()).append('\n');
+            }
+        }
+        inventory.append(exit.traceName).append(": copied ").append(copied).append(" bytes\n");
+        if (copied == MAX_EXIT_TRACE_BYTES) {
+            inventory.append(exit.traceName).append(": reached the 8 MiB export limit\n");
+        }
+    }
+
     private static void addToZip(java.util.zip.ZipOutputStream zos, File f, String entryName,
                                  StringBuilder inventory, byte[] buffer) throws IOException {
         FileInputStream input;
@@ -1348,27 +1387,40 @@ public class LauncherActivity extends AppCompatActivity {
             return;
         }
 
-        long copied = 0;
+        long copied;
         try (FileInputStream source = input) {
             java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry(entryName);
             if (modified > 0) entry.setTime(modified);
-            zos.putNextEntry(entry);
-            for (;;) {
-                final int size;
-                try {
-                    size = source.read(buffer);
-                } catch (IOException error) {
-                    inventory.append(entryName).append(": partial read: ").append(error.getMessage()).append('\n');
-                    break;
-                }
-                if (size < 0) break;
-                zos.write(buffer, 0, size);
-                copied += size;
-            }
-            zos.closeEntry();
+            copied = copyZipEntry(zos, entry, source, inventory, buffer, Long.MAX_VALUE);
         }
         inventory.append(entryName).append(": copied ").append(copied)
                 .append(" bytes, file modified (Unix ms): ").append(modified).append('\n');
+    }
+
+    private static long copyZipEntry(java.util.zip.ZipOutputStream zos, java.util.zip.ZipEntry entry,
+                                     InputStream source, StringBuilder inventory, byte[] buffer, long limit)
+            throws IOException {
+        long copied = 0;
+        zos.putNextEntry(entry);
+        while (copied < limit) {
+            final int size;
+            try {
+                int count = (int) Math.min(buffer.length, limit - copied);
+                size = source.read(buffer, 0, count);
+            } catch (IOException | RuntimeException error) {
+                inventory.append(entry.getName()).append(": partial read: ").append(error.getMessage()).append('\n');
+                break;
+            }
+            if (size < 0) break;
+            if (size == 0) {
+                inventory.append(entry.getName()).append(": input stream stopped making progress\n");
+                break;
+            }
+            zos.write(buffer, 0, size);
+            copied += size;
+        }
+        zos.closeEntry();
+        return copied;
     }
 
     private String readLastLines(File file, int maxLines) {
