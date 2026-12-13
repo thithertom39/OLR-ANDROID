@@ -50,6 +50,7 @@ using namespace xray;
 // ---------------------------------------------------------------------------
 #if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
 #include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -142,25 +143,6 @@ void set_background(bool background)
         return;
     bump();
     g_background.store(background, std::memory_order_release);
-}
-
-inline bool watchdog_should_probe(uint64_t& last_hb, int& stalled, int& heavy_dumps)
-{
-    if (g_background.load(std::memory_order_acquire))
-    {
-        last_hb = g_hb.load(std::memory_order_relaxed);
-        stalled = 0;
-        heavy_dumps = 0;
-        return false;
-    }
-    const uint64_t hb = g_hb.load(std::memory_order_relaxed);
-    if (hb != last_hb)
-    {
-        last_hb = hb;
-        stalled = 0;
-        return false;
-    }
-    return ++stalled >= 12;
 }
 
 void note(const char* tag)
@@ -442,6 +424,26 @@ void log_proc(const char* label, pid_t tid)
     alog("        stat    = %s", stat);
 }
 
+void log_memory_fields(const char* path, std::initializer_list<const char*> fields)
+{
+    FILE* file = fopen(path, "r");
+    if (!file)
+        return;
+    char line[256];
+    while (fgets(line, sizeof(line), file))
+    {
+        for (const char* field : fields)
+        {
+            if (strncmp(line, field, strlen(field)) != 0)
+                continue;
+            line[strcspn(line, "\r\n")] = '\0';
+            alog("        %s", line);
+            break;
+        }
+    }
+    fclose(file);
+}
+
 void dump_all_threads()
 {
     alog("    --- all threads: tid state comm wchan ---");
@@ -487,9 +489,10 @@ void reset_mark(const char* tag)
 void* watchdog_main(void*)
 {
     pthread_setname_np(pthread_self(), "xr_watchdog");
-    uint64_t last_hb = 0;
-    int stalled = 0;
-    int heavy_dumps = 0;
+    using Clock = std::chrono::steady_clock;
+    uint64_t last_hb = g_hb.load(std::memory_order_relaxed);
+    auto lastProgress = Clock::now();
+    Clock::time_point lastHeavyDump{};
     while (!g_watchdog_stop.load(std::memory_order_acquire))
     {
         timespec deadline{};
@@ -502,21 +505,33 @@ void* watchdog_main(void*)
         pthread_mutex_unlock(&g_watchdog_mtx);
         if (g_watchdog_stop.load(std::memory_order_acquire))
             break;
-        if (!watchdog_should_probe(last_hb, stalled, heavy_dumps)) // ~12 s with zero foreground progress
+        const auto now = Clock::now();
+        const auto hb = g_hb.load(std::memory_order_relaxed);
+        if (g_background.load(std::memory_order_acquire) || hb != last_hb)
+        {
+            last_hb = hb;
+            lastProgress = now;
+            lastHeavyDump = {};
+            continue;
+        }
+        const auto idle = now - lastProgress;
+        if (idle < std::chrono::seconds(12))
             continue;
         const int ph = g_phase.load(std::memory_order_relaxed);
         const uint64_t fr = g_frame.load(std::memory_order_relaxed);
         char why[256];
-        snprintf(why, sizeof(why), "no frame progress ~%ds; phase=%s; frames_done=%llu; probing...",
-            stalled, phase_name(ph), (unsigned long long)fr);
+        snprintf(why, sizeof(why), "no observed frame progress for %.1fs; phase=%s; frames_done=%llu; probing...",
+            std::chrono::duration<double>(idle).count(), phase_name(ph), (unsigned long long)fr);
         alog("*** OpenXRay STALL: %s", why);
 
         // Kernel-side state first: works even when the thread cannot run userspace
         // code at all, so it survives a hard D-state driver hang.
-        if (heavy_dumps == 0 || stalled % 30 == 0)
+        if (lastHeavyDump == Clock::time_point{} || now - lastHeavyDump >= std::chrono::seconds(30))
         {
-            ++heavy_dumps;
+            lastHeavyDump = now;
             log_proc("FRAME THREAD", g_frame_tid);
+            log_memory_fields("/proc/self/status", {"VmRSS:", "VmHWM:", "VmSwap:", "RssAnon:", "RssFile:", "RssShmem:"});
+            log_memory_fields("/proc/meminfo", {"MemAvailable:", "SwapFree:"});
             dump_all_threads();
         }
 
