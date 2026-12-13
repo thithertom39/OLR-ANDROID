@@ -1442,14 +1442,18 @@ public class LauncherActivity extends AppCompatActivity {
     private boolean updateUserLtxSettingsIfChanged(String modePathStr, String gameMode, String diff,
             boolean noShadows, boolean dLights, boolean noSun, boolean fastDxt,
             String graphicsPreset, int resW, int resH) {
-        String sig = graphicsPreset + "|" + resW + "x" + resH + "|"
+        String resolution = resW + "x" + resH;
+        String sig = graphicsPreset + "|" + resolution + "|"
                 + noShadows + "|" + dLights + "|" + noSun + "|" + fastDxt + "|" + diff;
         String key = "applied_gfx_signature_" + gameMode;
         String prev = mPrefs.getString(key, null);
         File probe = findUserLtx(modePathStr);
+        String configPath = probe.getAbsolutePath();
+        boolean sameConfig = configPath.equals(mPrefs.getString(key + "_config_path", null));
+        boolean hasConfig = userLtxExists(probe);
         boolean migrateBloom = !mPrefs.getBoolean(OLR_BLOOM_MIGRATED, false);
         boolean migrateTonemap = !mPrefs.getBoolean(OLR_TONEMAP_MIGRATED, false);
-        if (sig.equals(prev) && userLtxExists(probe) && !migrateBloom && !migrateTonemap) {
+        if (sameConfig && sig.equals(prev) && hasConfig && !migrateBloom && !migrateTonemap) {
             AppLog.i("Launcher", "Graphics selection unchanged, keeping in-game user.ltx");
             return true;
         }
@@ -1465,9 +1469,10 @@ public class LauncherActivity extends AppCompatActivity {
         }
         // Resolution/difficulty changes are independent of graphics ownership.
         // They must not restore a preset over subsequent in-game quality edits.
+        boolean applyResolution = !sameConfig || !hasConfig || selectionValueChanged(prev, 1, resolution);
         boolean manageGraphics = !"none".equals(graphicsPreset);
         boolean applyPreset = manageGraphics
-                && (!userLtxExists(probe) || selectionValueChanged(prev, 0, graphicsPreset));
+                && (!hasConfig || selectionValueChanged(prev, 0, graphicsPreset));
         boolean applySun = manageGraphics
                 && (applyPreset || selectionValueChanged(prev, 4, Boolean.toString(noSun)));
         boolean applyLighting = manageGraphics
@@ -1475,17 +1480,18 @@ public class LauncherActivity extends AppCompatActivity {
         boolean applyFastDxt = manageGraphics
                 && (applyPreset || selectionValueChanged(prev, 5, Boolean.toString(fastDxt)));
         boolean saved = updateUserLtxSettings(modePathStr, diff, noShadows, dLights, noSun,
-                fastDxt, graphicsPreset, resW, resH, applyPreset, applySun, applyLighting,
+                fastDxt, graphicsPreset, resW, resH, applyResolution, applyPreset, applySun, applyLighting,
                 applyFastDxt, mCheckFxaa.isChecked(), migrateBloom, migrateTonemap);
         if (saved) {
-            mPrefs.edit().putString(key, sig).putBoolean(OLR_BLOOM_MIGRATED, true)
+            mPrefs.edit().putString(key, sig).putString(key + "_config_path", configPath)
+                    .putBoolean(OLR_BLOOM_MIGRATED, true)
                     .putBoolean(OLR_TONEMAP_MIGRATED, true).apply();
         }
         return saved;
     }
 
     private boolean updateUserLtxSettings(String pathStr, String diff, boolean noShadows, boolean dLights, boolean noSun, boolean fastDxt, String graphicsPreset, int resW, int resH,
-            boolean applyPreset, boolean applySun, boolean applyLighting, boolean applyFastDxt,
+            boolean applyResolution, boolean applyPreset, boolean applySun, boolean applyLighting, boolean applyFastDxt,
             boolean fxaaEnabled, boolean migrateBloom, boolean migrateTonemap) {
         if (pathStr == null || pathStr.isEmpty()) return true;
         try {
@@ -1522,15 +1528,17 @@ public class LauncherActivity extends AppCompatActivity {
             // Fast CPU DXT decode (bcdec); managed so the checkbox state
             // always matches the engine, like the other graphics keys.
             if (applyFastDxt) settings.put("r__fast_dxt", fastDxt ? "1" : "0");
-            if (resW > 0 && resH > 0) {
-                settings.put("vid_mode", resW + "x" + resH);
-            } else {
-                DisplayMetrics metrics = new DisplayMetrics();
-                getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
-                int screenW = Math.max(metrics.widthPixels, metrics.heightPixels);
-                int screenH = Math.min(metrics.widthPixels, metrics.heightPixels);
-                if (screenW > 0 && screenH > 0) {
-                    settings.put("vid_mode", screenW + "x" + screenH);
+            if (applyResolution) {
+                if (resW > 0 && resH > 0) {
+                    settings.put("vid_mode", resW + "x" + resH);
+                } else {
+                    DisplayMetrics metrics = new DisplayMetrics();
+                    getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
+                    int screenW = Math.max(metrics.widthPixels, metrics.heightPixels);
+                    int screenH = Math.min(metrics.widthPixels, metrics.heightPixels);
+                    if (screenW > 0 && screenH > 0) {
+                        settings.put("vid_mode", screenW + "x" + screenH);
+                    }
                 }
             }
             // Only the "No sun" checkbox owns r2_sun. Static lighting deliberately keeps
