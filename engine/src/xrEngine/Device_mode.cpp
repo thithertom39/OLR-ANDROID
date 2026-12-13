@@ -213,12 +213,45 @@ void CRenderDevice::UpdateImGuiDisplaySize()
 {
     ImGuiIO& io = ImGui::GetIO();
 
-    io.DisplaySize = { static_cast<float>(m_rcWindowClient.w), static_cast<float>(m_rcWindowClient.h) };
+#ifdef XR_PLATFORM_ANDROID
+    const SDL_Rect content = GetWindowPresentationRect();
+#else
+    const SDL_Rect& content = m_rcWindowClient;
+#endif
+    io.DisplaySize = { static_cast<float>(content.w), static_cast<float>(content.h) };
     io.DisplayFramebufferScale = ImVec2{
-        m_rcWindowClient.w ? float(dwWidth) / float(m_rcWindowClient.w) : 1.0f,
-        m_rcWindowClient.h ? float(dwHeight) / float(m_rcWindowClient.h) : 1.0f
+        content.w ? float(dwWidth) / float(content.w) : 1.0f,
+        content.h ? float(dwHeight) / float(content.h) : 1.0f
     };
 }
+
+#ifdef XR_PLATFORM_ANDROID
+SDL_Rect CRenderDevice::GetPresentationRect(int width, int height) const
+{
+    SDL_Rect rect{0, 0, width, height};
+    if (width <= 0 || height <= 0 || !dwWidth || !dwHeight)
+        return rect;
+
+    const u64 scaledWidth = u64(height) * dwWidth;
+    const u64 scaledHeight = u64(width) * dwHeight;
+    if (scaledWidth < scaledHeight)
+    {
+        rect.w = std::max(1, int((scaledWidth + dwHeight / 2) / dwHeight));
+        rect.x = (width - rect.w) / 2;
+    }
+    else if (scaledWidth > scaledHeight)
+    {
+        rect.h = std::max(1, int((scaledHeight + dwWidth / 2) / dwWidth));
+        rect.y = (height - rect.h) / 2;
+    }
+    return rect;
+}
+
+SDL_Rect CRenderDevice::GetWindowPresentationRect() const
+{
+    return GetPresentationRect(m_rcWindowClient.w, m_rcWindowClient.h);
+}
+#endif
 
 void CRenderDevice::UpdateWindowRects()
 {

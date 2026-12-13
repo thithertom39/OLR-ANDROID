@@ -210,6 +210,10 @@ public:
     void UpdateWindowRects();
     void UpdateImGuiDisplaySize();
     void SelectResolution(bool windowed);
+#ifdef XR_PLATFORM_ANDROID
+    SDL_Rect GetPresentationRect(int width, int height) const;
+    SDL_Rect GetWindowPresentationRect() const;
+#endif
 
     void Initialize();
 

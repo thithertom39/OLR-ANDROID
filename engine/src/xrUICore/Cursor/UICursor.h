@@ -13,6 +13,7 @@ class XRUICORE_API CUICursor : public pureRender, public CDeviceResetNotifier, p
     bool m_bound_to_system_cursor{};
 
     void InitInternal();
+    Fvector2 GetCorrection() const;
 
 public:
     CUICursor();

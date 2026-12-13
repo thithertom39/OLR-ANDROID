@@ -31,8 +31,10 @@ void CUICursor::InitInternal()
 
 void CUICursor::OnDeviceReset()
 {
+#ifndef XR_PLATFORM_ANDROID
     correction.x = UI_BASE_WIDTH  / (float)Device.m_rcWindowClient.w;
     correction.y = UI_BASE_HEIGHT / (float)Device.m_rcWindowClient.h;
+#endif
 
     SDL_Rect display;
     if (0 == SDL_GetDisplayBounds(0, &display))
@@ -98,10 +100,21 @@ void CUICursor::OnRender()
 void CUICursor::SetUICursorPosition(Fvector2 pos)
 {
     vPos = pos;
+    const auto scale = GetCorrection();
     Ivector2 p;
-    p.x = iFloor(vPos.x / correction.x);
-    p.y = iFloor(vPos.y / correction.y);
+    p.x = iFloor(vPos.x / scale.x);
+    p.y = iFloor(vPos.y / scale.y);
     std::ignore = pInput->iSetMousePos(p);
+}
+
+Fvector2 CUICursor::GetCorrection() const
+{
+#ifdef XR_PLATFORM_ANDROID
+    const SDL_Rect content = Device.GetWindowPresentationRect();
+    return {UI_BASE_WIDTH / float(std::max(1, content.w)), UI_BASE_HEIGHT / float(std::max(1, content.h))};
+#else
+    return correction;
+#endif
 }
 
 #ifdef XR_PLATFORM_ANDROID
@@ -117,18 +130,19 @@ void CUICursor::SetTouchPosition(float x, float y)
 void CUICursor::UpdateCursorPosition(Fvector2 pos)
 {
     vPrevPos = vPos;
+    const auto scale = GetCorrection();
     if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor)
     {
         constexpr float sens = 1.0f;
-        vPos.x += pos.x * sens * correction.x;
-        vPos.y += pos.y * sens * correction.y;
+        vPos.x += pos.x * sens * scale.x;
+        vPos.y += pos.y * sens * scale.y;
     }
     else
     {
         Ivector2 pti;
         pInput->iGetAsyncMousePos(pti);
-        vPos.x = (float)pti.x * correction.x;
-        vPos.y = (float)pti.y * correction.y;
+        vPos.x = (float)pti.x * scale.x;
+        vPos.y = (float)pti.y * scale.y;
     }
     clamp(vPos.x, 0.f, UI_BASE_WIDTH);
     clamp(vPos.y, 0.f, UI_BASE_HEIGHT);

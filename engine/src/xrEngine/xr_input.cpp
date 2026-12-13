@@ -265,14 +265,33 @@ void CInput::TouchUpdate()
 {
     SDL_Event events[MAX_MOUSE_EVENTS];
     const auto count = SDL_PeepEvents(events, MAX_MOUSE_EVENTS, SDL_GETEVENT, SDL_FINGERDOWN, SDL_FINGERMOTION);
+    if (count <= 0)
+        return;
+
+    const SDL_Rect viewport = Device.GetWindowPresentationRect();
+    const auto toContent = [&viewport](float x, float y) {
+        return Fvector2{
+            (x * Device.m_rcWindowClient.w - viewport.x) / float(std::max(1, viewport.w)),
+            (y * Device.m_rcWindowClient.h - viewport.y) / float(std::max(1, viewport.h))
+        };
+    };
     for (int i = 0; i < count; ++i)
     {
         const auto& touch = events[i].tfinger;
         const auto finger = std::pair{ touch.touchId, touch.fingerId };
         auto* ir = CurrentIR();
+        const auto position = toContent(touch.x, touch.y);
+        const float contentX = std::clamp(position.x, 0.f, 1.f);
+        const float contentY = std::clamp(position.y, 0.f, 1.f);
         if (touch.type == SDL_FINGERDOWN)
         {
-            if (!uiFinger && ir && ir->IR_OnTouchPosition(touch.x, touch.y, false))
+            if (position.x < 0.f || position.x > 1.f || position.y < 0.f || position.y > 1.f)
+                continue;
+
+            const auto start = toContent(uiTouchStartX, uiTouchStartY);
+            const float startX = std::clamp(start.x, 0.f, 1.f);
+            const float startY = std::clamp(start.y, 0.f, 1.f);
+            if (!uiFinger && ir && ir->IR_OnTouchPosition(contentX, contentY, false))
             {
                 uiFinger = finger;
                 uiTouchReceiver = ir;
@@ -285,17 +304,17 @@ void CInput::TouchUpdate()
             }
             else if (uiFinger && *uiFinger != finger && uiFinger->first == finger.first &&
                      ir && ir == uiTouchReceiver && !uiTouchMoved && !uiTouchContextClick &&
-                     ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+                     ir->IR_OnTouchPosition(startX, startY, false))
             {
                 // Hold a finger on an item and tap with a second finger.
                 // End the existing left press first, then send one right click
                 // at the first finger's position. Never start a drag with it.
                 uiTouchContextClick = true;
                 ir->IR_OnMouseRelease(MOUSE_1);
-                if (CurrentIR() == ir && ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+                if (CurrentIR() == ir && ir->IR_OnTouchPosition(startX, startY, false))
                 {
                     ir->IR_OnMousePress(MOUSE_2);
-                    if (CurrentIR() == ir && ir->IR_OnTouchPosition(uiTouchStartX, uiTouchStartY, false))
+                    if (CurrentIR() == ir && ir->IR_OnTouchPosition(startX, startY, false))
                         ir->IR_OnMouseRelease(MOUSE_2);
                 }
             }
@@ -309,7 +328,7 @@ void CInput::TouchUpdate()
                 uiTouchReceiver = nullptr;
                 uiTouchContextClick = false;
                 uiTouchMoved = false;
-                if (releaseLeft && ir && ir->IR_OnTouchPosition(touch.x, touch.y, false))
+                if (releaseLeft && ir && ir->IR_OnTouchPosition(contentX, contentY, false))
                     ir->IR_OnMouseRelease(MOUSE_1);
             }
             else if (ir && ir == uiTouchReceiver && !uiTouchContextClick)
@@ -320,7 +339,7 @@ void CInput::TouchUpdate()
                 const float dy = touch.y - uiTouchStartY;
                 if (dx * dx / (0.004f * 0.004f) + dy * dy / (0.007f * 0.007f) > 1.0f)
                     uiTouchMoved = true;
-                ir->IR_OnTouchPosition(touch.x, touch.y, uiTouchMoved);
+                ir->IR_OnTouchPosition(contentX, contentY, uiTouchMoved);
             }
         }
     }
@@ -714,6 +733,11 @@ bool CInput::iGetAsyncMousePos(Ivector2& p, bool global /*= false*/) const
         // but report false
     }
     SDL_GetMouseState(&p.x, &p.y);
+#ifdef XR_PLATFORM_ANDROID
+    const SDL_Rect content = Device.GetWindowPresentationRect();
+    p.x -= content.x;
+    p.y -= content.y;
+#endif
     return !global;
 }
 
@@ -730,7 +754,12 @@ bool CInput::iSetMousePos(const Ivector2& p, bool global /*= false*/) const
         // but report false
     }
 
+#ifdef XR_PLATFORM_ANDROID
+    const SDL_Rect content = Device.GetWindowPresentationRect();
+    SDL_WarpMouseInWindow(Device.m_sdlWnd, p.x + content.x, p.y + content.y);
+#else
     SDL_WarpMouseInWindow(Device.m_sdlWnd, p.x, p.y);
+#endif
     return !global;
 }
 

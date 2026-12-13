@@ -1419,7 +1419,12 @@ void CRenderDevice::ProcessEvent(const SDL_Event& event)
 
         case SDL_WINDOWEVENT_RESIZED:
             if (window == m_sdlWnd)
+            {
                 UpdateWindowRects();
+#ifdef XR_PLATFORM_ANDROID
+                UpdateImGuiDisplaySize();
+#endif
+            }
             break;
 
         case SDL_WINDOWEVENT_SIZE_CHANGED:

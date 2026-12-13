@@ -140,7 +140,7 @@ void main()
         attempted = false;
     }
 
-    bool Draw(int width, int height)
+    bool Draw(const SDL_Rect& viewportRect)
     {
         if (!enabled)
             return false;
@@ -184,7 +184,7 @@ void main()
         }
 
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glViewport(0, 0, width, height);
+        glViewport(viewportRect.x, viewportRect.y, viewportRect.w, viewportRect.h);
         glBindTexture(GL_TEXTURE_2D, GLuint(texture));
         glBindSampler(0, sampler);
         glUseProgram(program);
@@ -807,9 +807,7 @@ void CHW::Present()
 #if defined(XRAY_GPU_PROFILE_DIAGNOSTICS) && XRAY_GPU_PROFILE_DIAGNOSTICS
     GLGpuProfiler::Scope presentScope(GLGpuProfiler::Stage::PresentBlit);
 #endif
-    // The engine renders into a dwWidth x dwHeight FBO. When it is smaller
-    // than the SDL window (vid_mode below native on Android), stretch it
-    // to the full drawable so the picture is not stuck in a corner.
+    // The engine draws into a dwWidth x dwHeight FBO independently of the SDL drawable.
     int w = 0, h = 0;
     SDL_GL_GetDrawableSize(m_window, &w, &h);
     if (!w || !h)
@@ -817,11 +815,21 @@ void CHW::Present()
         w = static_cast<int>(Device.dwWidth);
         h = static_cast<int>(Device.dwHeight);
     }
+#ifdef XR_PLATFORM_ANDROID
+    SDL_Rect destination = Device.GetPresentationRect(w, h);
+    destination.y = h - destination.y - destination.h; // GL uses a lower-left origin.
+#else
+    const SDL_Rect destination{0, 0, w, h};
+#endif
     const std::array<int, 4> presentSize{static_cast<int>(Device.dwWidth), static_cast<int>(Device.dwHeight), w, h};
     if (presentSize != m_lastPresentSize)
     {
         m_lastPresentSize = presentSize;
         Msg("* CHW::Present: FBO %ux%u, window %dx%d", Device.dwWidth, Device.dwHeight, w, h);
+#ifdef XR_PLATFORM_ANDROID
+        Msg("* CHW::Present: viewport %d,%d %dx%d (top-left)", destination.x,
+            h - destination.y - destination.h, destination.w, destination.h);
+#endif
     }
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, pFB);
@@ -830,17 +838,39 @@ void CHW::Present()
     GLHardwareState::InvalidateDrawBuffers();
     GLHardwareState::InvalidateAttachments();
 
-    // Clear black so borderless letterboxing never shows stale garbage.
+#ifdef XR_PLATFORM_ANDROID
+    // A scene scissor or color mask must not clip the clear or the blit in a bordered view.
+    const bool bordered = destination.w != w || destination.h != h;
+    GLboolean previousScissor = GL_FALSE;
+    GLboolean previousMask[4]{};
+    if (bordered)
+    {
+        previousScissor = glIsEnabled(GL_SCISSOR_TEST);
+        glGetBooleanv(GL_COLOR_WRITEMASK, previousMask);
+        if (previousScissor)
+            glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
+#endif
     glClearColor(0.f, 0.f, 0.f, 1.f);
     glClear(GL_COLOR_BUFFER_BIT);
 
 #ifdef XR_PLATFORM_ANDROID
-    if (!presentGamma.Draw(w, h))
+    if (!presentGamma.Draw(destination))
 #endif
     CHK_GL(glBlitFramebuffer(
         0, 0, Device.dwWidth, Device.dwHeight,
-        0, 0, w, h,
+        destination.x, destination.y, destination.x + destination.w, destination.y + destination.h,
         GL_COLOR_BUFFER_BIT, GL_LINEAR));
+
+#ifdef XR_PLATFORM_ANDROID
+    if (bordered)
+    {
+        glColorMask(previousMask[0], previousMask[1], previousMask[2], previousMask[3]);
+        if (previousScissor)
+            glEnable(GL_SCISSOR_TEST);
+    }
+#endif
 
 #if defined(XRAY_GPU_PROFILE_DIAGNOSTICS) && XRAY_GPU_PROFILE_DIAGNOSTICS
     presentScope.Stop();
