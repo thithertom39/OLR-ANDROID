@@ -147,7 +147,9 @@ void CRenderDevice::UpdateWindowProps()
         SDL_PumpEvents();
     }
 
+#ifndef XR_PLATFORM_ANDROID
     SelectResolution(windowed);
+#endif
 
     // Changing monitor, unset fullscreen for the previous monitor
     // and move the window to the new monitor
@@ -155,19 +157,19 @@ void CRenderDevice::UpdateWindowProps()
     {
         SDL_SetWindowFullscreen(m_sdlWnd, SDL_DISABLE);
 
-        SDL_Rect rect;
-        SDL_GetDisplayBounds(psDeviceMode.Monitor, &rect);
-        SDL_SetWindowPosition(m_sdlWnd, rect.x, rect.y);
+        SDL_Rect rect{};
+        if (SDL_GetDisplayBounds(psDeviceMode.Monitor, &rect) == 0)
+            SDL_SetWindowPosition(m_sdlWnd, rect.x, rect.y);
     }
 
 #ifdef __ANDROID__
     // On Android there is no windowed mode: shrinking the SDL window to
     // psDeviceMode shrinks the EGL surface and the game renders in a
     // corner. Force the window to the display size; the engine renders
-    // to the smaller FBO and CHW::Present stretches it to the window.
-    SDL_DisplayMode current;
-    SDL_GetCurrentDisplayMode(psDeviceMode.Monitor, &current);
-    SDL_SetWindowSize(m_sdlWnd, current.w, current.h);
+    // to the smaller FBO and CHW::Present fits it to the window.
+    SDL_DisplayMode current{};
+    if (SDL_GetCurrentDisplayMode(psDeviceMode.Monitor, &current) == 0 && current.w > 0 && current.h > 0)
+        SDL_SetWindowSize(m_sdlWnd, current.w, current.h);
 #else
     if (psDeviceMode.WindowStyle != rsFullscreenBorderless)
         SDL_SetWindowSize(m_sdlWnd, psDeviceMode.Width, psDeviceMode.Height);
@@ -281,11 +283,20 @@ void CRenderDevice::SelectResolution([[maybe_unused]] const bool windowed)
     }
     else if (psDeviceMode.Width == 0 && psDeviceMode.Height == 0 && psDeviceMode.RefreshRate == 0)
     {
-        SDL_DisplayMode current;
-        SDL_GetCurrentDisplayMode(psDeviceMode.Monitor, &current);
-        psDeviceMode.Width = current.w;
-        psDeviceMode.Height = current.h;
-        psDeviceMode.RefreshRate = current.refresh_rate;
+        SDL_DisplayMode current{};
+        if (SDL_GetCurrentDisplayMode(psDeviceMode.Monitor, &current) == 0 && current.w > 0 && current.h > 0)
+        {
+            psDeviceMode.Width = current.w;
+            psDeviceMode.Height = current.h;
+            psDeviceMode.RefreshRate = current.refresh_rate;
+        }
+        else
+        {
+            int width = 0, height = 0;
+            SDL_GetWindowSize(m_sdlWnd, &width, &height);
+            psDeviceMode.Width = width > 0 ? width : 640;
+            psDeviceMode.Height = height > 0 ? height : 480;
+        }
     }
 #ifndef __ANDROID__
     // Android keeps the SDL/EGL drawable at the display size. Its requested

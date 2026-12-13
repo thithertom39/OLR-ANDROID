@@ -892,8 +892,42 @@ DeviceState CHW::GetDeviceState() const
 std::pair<u32, u32> CHW::GetSurfaceSize()
 {
 #ifdef XR_PLATFORM_ANDROID
-    // This is the renderable surface used by the engine, including render_scale.
-    return {Device.dwWidth, Device.dwHeight};
+    // Device dimensions already include render_scale. Keep supported sizes unchanged.
+    GLint maxTexture = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexture);
+    GLint maxViewport[2]{maxTexture, maxTexture};
+    glGetIntegerv(GL_MAX_VIEWPORT_DIMS, maxViewport);
+    GLint maxFramebuffer[2]{maxTexture, maxTexture};
+    if (GLAD_GL_ES_VERSION_3_1)
+    {
+        glGetIntegerv(GL_MAX_FRAMEBUFFER_WIDTH, &maxFramebuffer[0]);
+        glGetIntegerv(GL_MAX_FRAMEBUFFER_HEIGHT, &maxFramebuffer[1]);
+    }
+
+    // Half-resolution targets must still have at least one pixel on each axis.
+    const u32 maxWidth = std::max(2, std::min({maxTexture, maxViewport[0], maxFramebuffer[0]}));
+    const u32 maxHeight = std::max(2, std::min({maxTexture, maxViewport[1], maxFramebuffer[1]}));
+    const auto width = Device.dwWidth;
+    const auto height = Device.dwHeight;
+    if (width >= 2 && width <= maxWidth && height >= 2 && height <= maxHeight)
+        return {width, height};
+
+    int drawableWidth = 0, drawableHeight = 0;
+    SDL_GL_GetDrawableSize(HW.m_window, &drawableWidth, &drawableHeight);
+    if (drawableWidth < 2 || drawableHeight < 2)
+        SDL_GetWindowSize(HW.m_window, &drawableWidth, &drawableHeight);
+    if (drawableWidth < 2 || drawableHeight < 2)
+    {
+        drawableWidth = 640;
+        drawableHeight = 480;
+    }
+
+    const double scale = std::min({1.0, double(maxWidth) / drawableWidth, double(maxHeight) / drawableHeight});
+    const auto safeWidth = std::clamp(u32(drawableWidth * scale), 2u, maxWidth);
+    const auto safeHeight = std::clamp(u32(drawableHeight * scale), 2u, maxHeight);
+    Msg("! [GLES] Render size %ux%u is outside limits (2x2 through %ux%u), using %ux%u",
+        width, height, maxWidth, maxHeight, safeWidth, safeHeight);
+    return {safeWidth, safeHeight};
 #else
     return
     {

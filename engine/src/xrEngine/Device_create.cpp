@@ -35,8 +35,14 @@ void CRenderDevice::Create()
     if (GEnv.isDedicatedServer)
         psDeviceMode.WindowStyle = rsWindowed;
 
+#ifdef XR_PLATFORM_ANDROID
+    SelectResolution(psDeviceMode.WindowStyle != rsFullscreen);
+#endif
     UpdateWindowProps();
     GEnv.Render->Create(m_sdlWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
+#ifdef XR_PLATFORM_ANDROID
+    UpdateImGuiDisplaySize();
+#endif
 
     Memory.mem_compact();
     b_is_Ready = true;

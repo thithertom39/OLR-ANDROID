@@ -44,6 +44,10 @@ void CRenderDevice::Reset(bool precache /*= true*/)
     m_imgui_render->OnDeviceResetBegin();
 
     FT_RESET("Reset: UpdateWindowProps#1");
+#ifdef XR_PLATFORM_ANDROID
+    // Apply the requested size only while recreating the render targets.
+    SelectResolution(psDeviceMode.WindowStyle != rsFullscreen);
+#endif
     UpdateWindowProps();
     FT_RESET("Reset: GEnv.Render->Reset (GL teardown/rebuild)");
     GEnv.Render->Reset(m_sdlWnd, dwWidth, dwHeight, fWidth_2, fHeight_2);
