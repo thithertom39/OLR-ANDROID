@@ -208,6 +208,7 @@ public:
 
     void UpdateWindowProps();
     void UpdateWindowRects();
+    void UpdateImGuiDisplaySize();
     void SelectResolution(bool windowed);
 
     void Initialize();

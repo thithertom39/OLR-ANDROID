@@ -206,7 +206,11 @@ void CRenderDevice::UpdateWindowProps()
 
     SDL_PumpEvents();
     UpdateWindowRects();
+    UpdateImGuiDisplaySize();
+}
 
+void CRenderDevice::UpdateImGuiDisplaySize()
+{
     ImGuiIO& io = ImGui::GetIO();
 
     io.DisplaySize = { static_cast<float>(m_rcWindowClient.w), static_cast<float>(m_rcWindowClient.h) };

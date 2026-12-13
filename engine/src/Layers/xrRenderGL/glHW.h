@@ -2,6 +2,7 @@
 
 #include "Layers/xrRender/HWCaps.h"
 #include "xrCore/ModuleLookup.hpp"
+#include <array>
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -43,6 +44,7 @@ private:
     void UpdateViews();
     bool ThisInstanceIsGlobal() const;
     xr_vector<GLint> m_compressedTextureFormats;
+    std::array<int, 4> m_lastPresentSize{};
 
 public:
     void BeginPixEvent(pcstr name) const;

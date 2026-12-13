@@ -783,6 +783,7 @@ int CHW::MakeContextCurrent(IRender::RenderContext context) const
 
 void CHW::UpdateViews()
 {
+    m_lastPresentSize = {};
     // Create the default framebuffer
     glGenFramebuffers(1, &pFB);
     CHK_GL(glBindFramebuffer(GL_FRAMEBUFFER, pFB));
@@ -816,13 +817,11 @@ void CHW::Present()
         w = static_cast<int>(Device.dwWidth);
         h = static_cast<int>(Device.dwHeight);
     }
+    const std::array<int, 4> presentSize{static_cast<int>(Device.dwWidth), static_cast<int>(Device.dwHeight), w, h};
+    if (presentSize != m_lastPresentSize)
     {
-        static bool once = false;
-        if (!once)
-        {
-            once = true;
-            Msg("* CHW::Present: FBO %ux%u, window %dx%d", Device.dwWidth, Device.dwHeight, w, h);
-        }
+        m_lastPresentSize = presentSize;
+        Msg("* CHW::Present: FBO %ux%u, window %dx%d", Device.dwWidth, Device.dwHeight, w, h);
     }
 
     glBindFramebuffer(GL_READ_FRAMEBUFFER, pFB);
@@ -862,11 +861,16 @@ DeviceState CHW::GetDeviceState() const
 
 std::pair<u32, u32> CHW::GetSurfaceSize()
 {
+#ifdef XR_PLATFORM_ANDROID
+    // This is the renderable surface used by the engine, including render_scale.
+    return {Device.dwWidth, Device.dwHeight};
+#else
     return
     {
         psDeviceMode.Width,
         psDeviceMode.Height
     };
+#endif
 }
 
 bool CHW::ThisInstanceIsGlobal() const

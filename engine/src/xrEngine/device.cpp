@@ -1428,6 +1428,11 @@ void CRenderDevice::ProcessEvent(const SDL_Event& event)
             {
                 UpdateWindowRects();
 
+#ifdef XR_PLATFORM_ANDROID
+                // SDL reports the physical window size. The R2 render size
+                // is selected independently by vid_mode and render_scale.
+                UpdateImGuiDisplaySize();
+#else
                 if (static_cast<int>(psDeviceMode.Width) == event.window.data1 &&
                     static_cast<int>(psDeviceMode.Height) == event.window.data2)
                     break; // we don't need to reset device if resolution wasn't really changed
@@ -1435,10 +1440,8 @@ void CRenderDevice::ProcessEvent(const SDL_Event& event)
                 psDeviceMode.Width = event.window.data1;
                 psDeviceMode.Height = event.window.data2;
 
-#if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
-                ft::reset_mark("Reset() from SDL_WINDOWEVENT_SIZE_CHANGED");
-#endif
                 Reset();
+#endif
             }
             if (viewport)
                 viewport->PlatformRequestResize = true;
