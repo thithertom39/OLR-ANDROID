@@ -261,6 +261,14 @@ void CInput::MouseUpdate()
 }
 
 #ifdef XR_PLATFORM_ANDROID
+void CInput::ClearUiTouch()
+{
+    uiFinger.reset();
+    uiTouchReceiver = nullptr;
+    uiTouchMoved = false;
+    uiTouchContextClick = false;
+}
+
 void CInput::TouchUpdate()
 {
     SDL_Event events[MAX_MOUSE_EVENTS];
@@ -268,8 +276,9 @@ void CInput::TouchUpdate()
     if (count <= 0)
         return;
 
-    const SDL_Rect viewport = Device.GetWindowPresentationRect();
-    const auto toContent = [&viewport](float x, float y) {
+    const auto toContent = [](float x, float y) {
+        // A menu callback can resize the render buffers between events in this batch.
+        const SDL_Rect viewport = Device.GetWindowPresentationRect();
         return Fvector2{
             (x * Device.m_rcWindowClient.w - viewport.x) / float(std::max(1, viewport.w)),
             (y * Device.m_rcWindowClient.h - viewport.y) / float(std::max(1, viewport.h))
@@ -291,7 +300,7 @@ void CInput::TouchUpdate()
             const auto start = toContent(uiTouchStartX, uiTouchStartY);
             const float startX = std::clamp(start.x, 0.f, 1.f);
             const float startY = std::clamp(start.y, 0.f, 1.f);
-            if (!uiFinger && ir && ir->IR_OnTouchPosition(contentX, contentY, false))
+            if (!uiFinger && ir && ir->IR_OnTouchPosition(contentX, contentY, false) && CurrentIR() == ir)
             {
                 uiFinger = finger;
                 uiTouchReceiver = ir;
@@ -323,12 +332,9 @@ void CInput::TouchUpdate()
         {
             if (touch.type == SDL_FINGERUP)
             {
-                const bool releaseLeft = !uiTouchContextClick;
-                uiFinger.reset();
-                uiTouchReceiver = nullptr;
-                uiTouchContextClick = false;
-                uiTouchMoved = false;
-                if (releaseLeft && ir && ir->IR_OnTouchPosition(contentX, contentY, false))
+                const bool releaseLeft = ir && ir == uiTouchReceiver && !uiTouchContextClick;
+                ClearUiTouch();
+                if (releaseLeft && ir->IR_OnTouchPosition(contentX, contentY, false) && CurrentIR() == ir)
                     ir->IR_OnMouseRelease(MOUSE_1);
             }
             else if (ir && ir == uiTouchReceiver && !uiTouchContextClick)
@@ -845,7 +851,12 @@ void CInput::iCapture(IInputReceiver* p)
 
     // change focus
     if (!cbStack.empty())
+    {
         cbStack.back()->IR_OnDeactivate();
+#ifdef XR_PLATFORM_ANDROID
+        ClearUiTouch();
+#endif
+    }
     cbStack.push_back(p);
     cbStack.back()->IR_OnActivate();
 
@@ -861,6 +872,9 @@ void CInput::iRelease(IInputReceiver* p)
     if (p == cbStack.back())
     {
         cbStack.back()->IR_OnDeactivate();
+#ifdef XR_PLATFORM_ANDROID
+        ClearUiTouch();
+#endif
         cbStack.pop_back();
         if (!cbStack.empty())
             cbStack.back()->IR_OnActivate();
@@ -896,10 +910,7 @@ void CInput::OnAppDeactivate(void)
 
     mouseState.reset();
 #ifdef XR_PLATFORM_ANDROID
-    uiFinger.reset();
-    uiTouchReceiver = nullptr;
-    uiTouchMoved = false;
-    uiTouchContextClick = false;
+    ClearUiTouch();
     SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
 #endif
     keyboardState.reset();

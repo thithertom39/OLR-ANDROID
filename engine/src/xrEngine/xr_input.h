@@ -204,6 +204,7 @@ private:
     bool uiTouchMoved = false;
     bool uiTouchContextClick = false;
     void TouchUpdate();
+    void ClearUiTouch();
 #endif
     void KeyUpdate();
     void ControllerUpdate();
