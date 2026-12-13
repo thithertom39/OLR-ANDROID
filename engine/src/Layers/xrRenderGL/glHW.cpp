@@ -590,6 +590,11 @@ void CHW::CreateDevice(SDL_Window* hWnd)
     // (GLSL 4.00+), so no extension query is needed there.
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
     ClipCullDistanceSupported = HasExtension("GL_EXT_clip_cull_distance");
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &m_maxTexture2D);
+    glGetIntegerv(GL_MAX_CUBE_MAP_TEXTURE_SIZE, &m_maxTextureCube);
+    glGetIntegerv(GL_MAX_3D_TEXTURE_SIZE, &m_maxTexture3D);
+    Msg("* [GLES] Texture dimension limits: 2D=%d cube=%d 3D=%d", m_maxTexture2D, m_maxTextureCube, m_maxTexture3D);
+
     GLint compressedFormatCount = 0;
     glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &compressedFormatCount);
     m_compressedTextureFormats.resize(static_cast<size_t>(std::max(0, compressedFormatCount)));
@@ -669,6 +674,19 @@ bool CHW::SupportsCompressedTexture(GLenum format) const
     return std::find(m_compressedTextureFormats.begin(), m_compressedTextureFormats.end(),
         static_cast<GLint>(format)) != m_compressedTextureFormats.end();
 }
+
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+GLint CHW::MaxTextureExtent(GLenum target) const
+{
+    switch (target)
+    {
+    case GL_TEXTURE_2D: return m_maxTexture2D;
+    case GL_TEXTURE_CUBE_MAP: return m_maxTextureCube;
+    case GL_TEXTURE_3D: return m_maxTexture3D;
+    default: return 0;
+    }
+}
+#endif
 
 void CHW::DestroyDevice()
 {

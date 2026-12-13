@@ -320,6 +320,16 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
 
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
     gli::gl GL(gli::gl::PROFILE_ES30);
+    const GLenum target = GL.translate(texture.target());
+    const auto sourceExtent = texture.extent();
+    const GLint limit = HW.MaxTextureExtent(target);
+    if (limit > 0 && std::max({sourceExtent.x, sourceExtent.y, sourceExtent.z}) > limit)
+    {
+        Msg("! OpenGL: texture '%s' (%dx%dx%d) exceeds GLES dimension limit %d for target 0x%x",
+            fn, sourceExtent.x, sourceExtent.y, sourceExtent.z, limit, target);
+        return {0, target};
+    }
+
     const gli::format sourceFormat = texture.format();
     const bool forceDxtDecode = strstr(Core.Params, "-forcecpudxt") != nullptr &&
         gli::is_s3tc_compressed(sourceFormat);
@@ -343,8 +353,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
                 bandBufferLimit = 4 * 1024 * 1024;
             else if (!strstr(Core.Params, "-gles_dxt_whole_mip"))
                 bandBufferLimit = 16 * 1024 * 1024;
-            const auto extent = texture.extent();
-            const bool oversizedImage = bandBufferLimit && u64(extent.x) * extent.y * 4 > bandBufferLimit;
+            const bool oversizedImage = bandBufferLimit && u64(sourceExtent.x) * sourceExtent.y * 4 > bandBufferLimit;
             streamDxt |= forceBandedUpload || oversizedImage || texture.target() == gli::TARGET_CUBE ||
                 (texture.target() == gli::TARGET_2D && texture.levels() > 1);
 #endif
@@ -398,6 +407,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
     }
 #else
     gli::gl GL(gli::gl::PROFILE_GL33);
+    const GLenum target = GL.translate(texture.target());
 #endif
 
     const bool streaming = streamDecode != FastDxtKind::None;
@@ -406,7 +416,6 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
         texture.format();
     const bool compressedUpload = gli::is_compressed(uploadFormat);
     gli::gl::format const format = GL.translate(uploadFormat, texture.swizzles());
-    const GLenum target = GL.translate(texture.target());
     const glm::tvec3<GLsizei> tex_extent(texture.extent());
 
     const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};

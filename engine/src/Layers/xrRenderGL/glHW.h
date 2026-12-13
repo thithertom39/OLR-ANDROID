@@ -30,6 +30,9 @@ public:
     // Queries the active context for a named GL extension.
     static bool HasExtension(cpcstr name);
     bool SupportsCompressedTexture(GLenum format) const;
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+    GLint MaxTextureExtent(GLenum target) const;
+#endif
 
 public:
     void BeginScene();
@@ -44,6 +47,11 @@ private:
     void UpdateViews();
     bool ThisInstanceIsGlobal() const;
     xr_vector<GLint> m_compressedTextureFormats;
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+    GLint m_maxTexture2D{};
+    GLint m_maxTextureCube{};
+    GLint m_maxTexture3D{};
+#endif
     std::array<int, 4> m_lastPresentSize{};
 
 public:
