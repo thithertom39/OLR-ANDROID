@@ -769,11 +769,17 @@ public class LauncherActivity extends AppCompatActivity {
 
     private static void prepareUserLtx(String modePath) throws IOException {
         File target = new File(modePath, "_appdata_/user.ltx");
-        if (userLtxExists(target)) return;
+        File backup = userLtxBackup(target);
+        if (backup.exists()) {
+            replaceUserLtx(backup, target);
+            AppLog.i("Launcher", "Recovered " + target + " from its previous AtomicFile backup");
+            return;
+        }
+        if (target.exists()) return;
         File legacy = findUserLtx(modePath);
         if (userLtxExists(legacy)) {
             writeUserLtxLines(target, readUserLtxLines(legacy));
-            AppLog.i("Launcher", "Copied legacy user.ltx from " + legacy + " to " + target);
+            AppLog.i("Launcher", "Imported legacy settings from " + legacy + " to " + target);
         }
     }
 
@@ -795,6 +801,11 @@ public class LauncherActivity extends AppCompatActivity {
         return new File(target.getPath() + ".bak");
     }
 
+    private static File userLtxReadSource(File target) {
+        File backup = userLtxBackup(target);
+        return backup.exists() ? backup : target;
+    }
+
     private static void replaceUserLtx(File source, File target) throws IOException {
         try {
             Os.rename(source.getAbsolutePath(), target.getAbsolutePath());
@@ -805,12 +816,10 @@ public class LauncherActivity extends AppCompatActivity {
 
     private static java.util.List<String> readUserLtxLines(File target) throws IOException {
         java.util.List<String> lines = new java.util.ArrayList<>();
-        // Recover files from the earlier Android AtomicFile writer.
-        File backup = userLtxBackup(target);
-        if (backup.exists()) replaceUserLtx(backup, target);
-        if (!target.exists()) return lines;
+        File source = userLtxReadSource(target);
+        if (!source.exists()) return lines;
         try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(
-                new FileInputStream(target), java.nio.charset.StandardCharsets.UTF_8))) {
+                new FileInputStream(source), java.nio.charset.StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) lines.add(line);
         }
@@ -844,10 +853,9 @@ public class LauncherActivity extends AppCompatActivity {
         }
     }
 
-    private static Boolean readFxaaSetting(File target) throws java.io.IOException {
-        if (!userLtxExists(target)) return null;
+    private static Boolean parseFxaaSetting(java.util.List<String> lines) {
         Boolean enabled = null;
-        for (String line : readUserLtxLines(target)) {
+        for (String line : lines) {
             String value = settingValue(line, "r2_aa");
             if ("on".equalsIgnoreCase(value) || "1".equals(value)) enabled = true;
             else if ("off".equalsIgnoreCase(value) || "0".equals(value)) enabled = false;
@@ -855,9 +863,9 @@ public class LauncherActivity extends AppCompatActivity {
         return enabled;
     }
 
-    private static int readFxaaDetailSetting(File target) throws java.io.IOException {
+    private static int parseFxaaDetailSetting(java.util.List<String> lines) {
         int mode = 0; // Missing setting uses the engine's Fast default.
-        for (String line : readUserLtxLines(target)) {
+        for (String line : lines) {
             String value = settingValue(line, "r2_aa_detail_mode");
             if ("0".equals(value)) mode = 0;
             else if ("1".equals(value)) mode = 1;
@@ -874,13 +882,15 @@ public class LauncherActivity extends AppCompatActivity {
         mFxaaDirty = false;
         mFxaaDetailDirty = false;
         try {
-            File config = modePath.isEmpty() ? null : findUserLtx(modePath);
-            Boolean enabled = config == null ? null : readFxaaSetting(config);
-            mFxaaDetailOriginal = config == null ? 0 : readFxaaDetailSetting(config);
+            File directory = new File(modePath);
+            java.util.List<String> lines = directory.isAbsolute()
+                    ? readUserLtxLines(findUserLtx(modePath)) : java.util.Collections.emptyList();
+            Boolean enabled = parseFxaaSetting(lines);
+            mFxaaDetailOriginal = parseFxaaDetailSetting(lines);
             mSpinnerFxaaQuality.setSelection(mFxaaDetailOriginal);
             // R2FLAG_AA is absent from the engine's initial flags: no setting means off.
             mCheckFxaa.setChecked(Boolean.TRUE.equals(enabled));
-            mCheckFxaa.setEnabled(!modePath.isEmpty());
+            mCheckFxaa.setEnabled(directory.isAbsolute());
             updateFxaaLabel();
             mCheckFxaa.setContentDescription("FXAA " + (mCheckFxaa.isChecked() ? "on" : "off")
                     + ". Reads r2_aa from this game's user.ltx; changes are saved on launch.");
@@ -1737,7 +1747,7 @@ public class LauncherActivity extends AppCompatActivity {
             // This is appended after _preset, independently of other quality.
             if (applyPreset) {
                 settings.put("r2_aa", fxaaEnabled ? "on" : "off");
-                settings.put("r2_aa_detail_mode", Integer.toString(readFxaaDetailSetting(targetFile)));
+                settings.put("r2_aa_detail_mode", Integer.toString(parseFxaaDetailSetting(currentLines)));
             }
 
             // This launcher selects an absolute render resolution. A scale
@@ -1983,9 +1993,7 @@ public class LauncherActivity extends AppCompatActivity {
                 if (stream.read() == -1) throw new IOException("Empty game archive: " + archive);
             }
         }
-        File config = findUserLtx(directory.getPath());
-        File backup = userLtxBackup(config);
-        File current = backup.exists() ? backup : config;
+        File current = userLtxReadSource(findUserLtx(directory.getPath()));
         if (current.exists()) {
             try (FileInputStream stream = new FileInputStream(current)) {
                 stream.read();
