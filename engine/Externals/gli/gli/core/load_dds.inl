@@ -2,6 +2,7 @@
 #include "file.hpp"
 #include <cstdio>
 #include <cassert>
+#include <limits>
 
 namespace gli{
 namespace detail
@@ -162,20 +163,20 @@ namespace detail
 
 	inline texture load_dds(char const * Data, std::size_t Size)
 	{
-		GLI_ASSERT(Data && (Size >= sizeof(detail::FOURCC_DDS)));
-
-		if(strncmp(Data, detail::FOURCC_DDS, 4) != 0)
+		if(!Data || Size < sizeof(detail::FOURCC_DDS) + sizeof(detail::dds_header) ||
+			std::memcmp(Data, detail::FOURCC_DDS, sizeof(detail::FOURCC_DDS)) != 0)
 			return texture();
 		std::size_t Offset = sizeof(detail::FOURCC_DDS);
 
-		GLI_ASSERT(Size >= sizeof(detail::dds_header));
-
-		detail::dds_header const & Header(*reinterpret_cast<detail::dds_header const *>(Data + Offset));
+		detail::dds_header Header;
+		std::memcpy(&Header, Data + Offset, sizeof(Header));
 		Offset += sizeof(detail::dds_header);
 
 		detail::dds_header10 Header10;
 		if((Header.Format.flags & dx::DDPF_FOURCC) && (Header.Format.fourCC == dx::D3DFMT_DX10 || Header.Format.fourCC == dx::D3DFMT_GLI1))
 		{
+			if(Size - Offset < sizeof(Header10))
+				return texture();
 			std::memcpy(&Header10, Data + Offset, sizeof(Header10));
 			Offset += sizeof(detail::dds_header10);
 		}
@@ -188,7 +189,6 @@ namespace detail
 			switch(Header.Format.bpp)
 			{
 				default:
-					GLI_ASSERT(0);
 					break;
 				case 8:
 				{
@@ -202,8 +202,6 @@ namespace detail
 						Format = FORMAT_R8_UNORM_PACK8;
 					else if(glm::all(glm::equal(Header.Format.Mask, DX.translate(FORMAT_RG3B2_UNORM_PACK8).Mask)))
 						Format = FORMAT_RG3B2_UNORM_PACK8;
-					else
-						GLI_ASSERT(0);
 					break;
 				}
 				case 16:
@@ -230,8 +228,6 @@ namespace detail
 						Format = FORMAT_A16_UNORM_PACK16;
 					else if(glm::all(glm::equal(Header.Format.Mask, DX.translate(FORMAT_R16_UNORM_PACK16).Mask)))
 						Format = FORMAT_R16_UNORM_PACK16;
-					else
-						GLI_ASSERT(0);
 					break;
 				}
 				case 24:
@@ -240,8 +236,6 @@ namespace detail
 						Format = FORMAT_RGB8_UNORM_PACK8;
 					else if(glm::all(glm::equal(Header.Format.Mask, DX.translate(FORMAT_BGR8_UNORM_PACK8).Mask)))
 						Format = FORMAT_BGR8_UNORM_PACK8;
-					else
-						GLI_ASSERT(0);
 					break;
 				}
 				case 32:
@@ -260,8 +254,6 @@ namespace detail
 						Format = FORMAT_RG16_UNORM_PACK16;
 					else if(glm::all(glm::equal(Header.Format.Mask, DX.translate(FORMAT_R32_SFLOAT_PACK32).Mask)))
 						Format = FORMAT_R32_SFLOAT_PACK32;
-					else
-						GLI_ASSERT(0);
 					break;
 				}
 			}
@@ -274,7 +266,8 @@ namespace detail
 		else if(Header.Format.fourCC == dx::D3DFMT_DX10 || Header.Format.fourCC == dx::D3DFMT_GLI1)
 			Format = DX.find(Header.Format.fourCC, Header10.Format);
 
-		GLI_ASSERT(Format != gli::FORMAT_UNDEFINED);
+		if(Format == gli::FORMAT_UNDEFINED)
+			return texture();
 
 		size_t const MipMapCount = (Header.Flags & detail::DDSD_MIPMAPCOUNT) ? Header.MipMapLevels : 1;
 		size_t FaceCount = 1;
@@ -287,13 +280,35 @@ namespace detail
 		if(Header.CubemapFlags & detail::DDSCAPS2_VOLUME)
 			DepthCount = Header.Depth;
 
-		texture Texture(
-			get_target(Header, Header10), Format,
-			texture::extent_type(Header.Width, Header.Height, DepthCount),
-			std::max<texture::size_type>(Header10.ArraySize, 1), FaceCount, MipMapCount);
+		const size_t LayerCount = std::max<texture::size_type>(Header10.ArraySize, 1);
+		const target Target = detail::get_target(Header, Header10);
+		const size_t MaxExtent = (size_t{1} << texture::max_mip_levels) - 1;
+		if(!Header.Width || !Header.Height || !DepthCount || !FaceCount || !MipMapCount ||
+			Header.Width > MaxExtent || Header.Height > MaxExtent || DepthCount > MaxExtent ||
+			(is_target_cube(Target) && Header.Width != Header.Height))
+			return texture();
 
-		std::size_t const SourceSize = Offset + Texture.size();
-		GLI_ASSERT(SourceSize == Size);
+		const texture::extent_type Extent(Header.Width, Header.Height, DepthCount);
+		if(MipMapCount > static_cast<size_t>(gli::levels(Extent)))
+			return texture();
+
+		// GLI stores the block grid in a signed ivec3 and multiplies its components.
+		// Bound the grid and the payload before constructing the texture storage.
+		const auto BlockExtent = gli::block_extent(Format);
+		const size_t BlockBytes = gli::block_size(Format);
+		size_t RemainingFaceBytes = (Size - Offset) / LayerCount / FaceCount;
+		for(size_t Level = 0; Level < MipMapCount; ++Level)
+		{
+			const auto LevelExtent = glm::max(Extent >> static_cast<int>(Level), texture::extent_type(1));
+			const auto BlockGrid = glm::ceilMultiple(LevelExtent, BlockExtent) / BlockExtent;
+			const size_t RowBlocks = static_cast<size_t>(BlockGrid.x) * BlockGrid.y;
+			if(RowBlocks > static_cast<size_t>((std::numeric_limits<int>::max)()) / BlockGrid.z ||
+				RowBlocks > RemainingFaceBytes / BlockBytes / BlockGrid.z)
+				return texture();
+			RemainingFaceBytes -= RowBlocks * BlockGrid.z * BlockBytes;
+		}
+
+		texture Texture(Target, Format, Extent, LayerCount, FaceCount, MipMapCount);
 
 		std::memcpy(Texture.data(), Data + Offset, Texture.size());
 

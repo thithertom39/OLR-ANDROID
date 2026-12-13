@@ -21,6 +21,7 @@ namespace gli
 		typedef storage_linear storage_type;
 		typedef storage_type::data_type data_type;
 		typedef storage_type::extent_type extent_type;
+		static constexpr size_type max_mip_levels = 16;
 
 		/// Create an empty texture instance
 		texture();
@@ -228,7 +229,7 @@ namespace gli
 				: Faces(MaxFace - BaseFace + 1)
 				, Levels(MaxLevel - BaseLevel + 1)
 			{
-				GLI_ASSERT(static_cast<size_t>(gli::levels(Storage.extent(0))) < this->ImageMemorySize.size());
+				GLI_ASSERT(this->Levels <= this->ImageMemorySize.size());
 
 				this->BaseAddresses.resize(Layers * this->Faces * this->Levels);
 
@@ -286,8 +287,8 @@ namespace gli
 			size_type Faces;
 			size_type Levels;
 			std::vector<data_type*> BaseAddresses;
-			std::array<extent_type, 16> ImageExtent;
-			std::array<size_type, 16> ImageMemorySize;
+			std::array<extent_type, max_mip_levels> ImageExtent;
+			std::array<size_type, max_mip_levels> ImageMemorySize;
 			size_type GlobalMemorySize;
 		} Cache;
 	};

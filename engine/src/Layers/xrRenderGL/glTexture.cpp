@@ -196,16 +196,36 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     ft::TextureLoadScope loadTrace(audit, fn);
 
-    // Load and get header
-    IReader* S = FS.r_open(fn);
-    R_ASSERT2_CURE(S, fn, { return 0; });
-    size_t img_size = S->length();
-#ifdef DEBUG
-    Msg("* Loaded: %s[%d]b", fn, img_size);
-#endif // DEBUG
-    gli::texture texture = gli::load((char*)S->pointer(), img_size);
-    FS.r_close(S); // GLI owns the copied DDS/KTX data from this point on.
-    R_ASSERT2(!texture.empty(), fn);
+    size_t img_size = 0;
+    const auto readTexture = [&](pcstr path) {
+        IReader* reader = FS.r_open(path);
+        if (!reader)
+        {
+            Msg("! OpenGL: unable to read texture '%s'", path);
+            return gli::texture();
+        }
+        img_size = reader->length();
+        const auto* data = reinterpret_cast<const char*>(reader->pointer());
+        const char* extension = strext(path);
+        auto result = extension && xr_stricmp(extension, ".ktx") == 0 ?
+            gli::load_ktx(data, img_size) : gli::load_dds(data, img_size);
+        FS.r_close(reader); // GLI owns the copied image data.
+        if (result.empty())
+            Msg("! OpenGL: unreadable texture layout '%s' (%zu bytes)", path, img_size);
+        return result;
+    };
+    auto texture = readTexture(fn);
+    if (texture.empty())
+    {
+        string_path placeholder;
+        if (!FS.exist(placeholder, "$game_textures$", "ed\\ed_not_existing_texture", ".dds") ||
+            xr_stricmp(fn, placeholder) == 0)
+            return 0;
+        texture = readTexture(placeholder);
+        if (texture.empty())
+            return 0;
+        Msg("! OpenGL: using '%s' in place of '%s'", placeholder, fn);
+    }
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
