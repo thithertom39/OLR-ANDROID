@@ -223,12 +223,16 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
 #endif
         // Fast path: bcdec decodes DXT1/3/5 blocks an order of magnitude
         // faster than gli's per-texel convert. Toggle via r__fast_dxt.
-        const bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr &&
-            (texture.target() == gli::TARGET_2D || texture.target() == gli::TARGET_CUBE);
         gli::texture fast;
         if (ps_r__fast_dxt)
         {
-            if (streamDxt)
+            bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr;
+#ifdef XR_PLATFORM_ANDROID
+            // Avoid holding all six decoded faces while allocating the GLES image.
+            streamDxt |= texture.target() == gli::TARGET_CUBE;
+#endif
+            if (streamDxt && !strstr(Core.Params, "-gles_texture_full_dxt_decode") &&
+                (texture.target() == gli::TARGET_2D || texture.target() == gli::TARGET_CUBE))
                 streamDecode = fast_dxt_kind(sourceFormat);
             if (streamDecode == FastDxtKind::None)
                 fast = fast_dxt_decode(texture);
@@ -512,7 +516,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     {
         struct TextureTotals
         {
-            u32 count = 0, decoded = 0, errors = 0;
+            u32 count = 0, decoded = 0, streamed = 0, errors = 0;
             size_t maxClientBytes = 0;
             u64 cumulativeTextureBytes = 0;
             double readMs = 0, decodeMs = 0, uploadMs = 0;
@@ -526,6 +530,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
         const double uploadMs = ms(uploadBegin, LoadClock::now()) - streamedDecodeMs;
         ++total.count;
         total.decoded += cpuDecoded;
+        total.streamed += streaming;
         total.errors += errors;
         total.cumulativeTextureBytes += ret_msize;
         total.readMs += readMs;
@@ -539,9 +544,9 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
             Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
                 fn, readMs, decodeMs, uploadMs, peakBytes, errors);
         if (total.count == 1 || total.count % 128 == 0)
-            Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
+            Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u streamed=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
                 "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u",
-                total.count, total.decoded, total.readMs, total.decodeMs, total.uploadMs,
+                total.count, total.decoded, total.streamed, total.readMs, total.decodeMs, total.uploadMs,
                 total.maxClientBytes, static_cast<unsigned long long>(total.cumulativeTextureBytes), total.errors);
     }
 
