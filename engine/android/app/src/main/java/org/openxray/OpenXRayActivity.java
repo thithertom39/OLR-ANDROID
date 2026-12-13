@@ -334,7 +334,7 @@ public class OpenXRayActivity extends SDLActivity {
     protected void onPause() {
         LifecycleTrace.record(this, "onPause");
         AppLog.i("Activity", "OpenXRayActivity onPause");
-        if (mTouchOverlay != null) mTouchOverlay.cancelLookMotion();
+        if (mTouchOverlay != null) mTouchOverlay.cancelActiveTouches();
         super.onPause();
     }
 
@@ -849,8 +849,9 @@ public class OpenXRayActivity extends SDLActivity {
                 touchDialogOpen = open;
             }
             if (mTouchOverlay != null) {
-                if (touchMenuOpen || touchDialogOpen) mTouchOverlay.cancelLookMotion();
-                mTouchOverlay.setVisibility(touchMenuOpen || touchDialogOpen ? View.INVISIBLE : View.VISIBLE);
+                boolean showControls = !touchMenuOpen && !touchDialogOpen;
+                if (!showControls) mTouchOverlay.cancelActiveTouches();
+                mTouchOverlay.setVisibility(showControls ? View.VISIBLE : View.INVISIBLE);
             }
             return true;
         }

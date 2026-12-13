@@ -307,7 +307,6 @@ public class TouchOverlayView extends View {
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        cancelLookMotion();
         initLayout(w, h);
     }
 
@@ -366,15 +365,34 @@ public class TouchOverlayView extends View {
         mLookPointerId = -1;
     }
 
+    void cancelActiveTouches() {
+        mWheelPointerId = -1;
+        mWheelSelection = -1;
+        mJoyPointerId = -1;
+        mJoyActive = false;
+        mJoyThumbX = mJoyBaseX;
+        mJoyThumbY = mJoyBaseY;
+        resetJoystickKeys();
+        cancelLookMotion();
+        for (TouchButton button : mButtons) {
+            button.pointerId = -1;
+            if (button.isPressed) {
+                button.isPressed = false;
+                sendButtonEvent(button, false);
+            }
+        }
+        invalidate();
+    }
+
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
-        if (!hasWindowFocus) cancelLookMotion();
+        if (!hasWindowFocus) cancelActiveTouches();
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        cancelLookMotion();
+        cancelActiveTouches();
         super.onDetachedFromWindow();
     }
 
@@ -400,6 +418,7 @@ public class TouchOverlayView extends View {
     }
 
     private void initLayout(int w, int h) {
+        cancelActiveTouches();
         mButtons.clear();
 
         TouchLayoutConfig.LayoutData layout = TouchLayoutConfig.loadLayout(getContext());
@@ -640,27 +659,9 @@ public class TouchOverlayView extends View {
                 break;
             }
 
-            case MotionEvent.ACTION_CANCEL: {
-                mWheelPointerId = -1;
-                mWheelSelection = -1;
-                if (mJoyPointerId != -1) {
-                    mJoyPointerId = -1;
-                    mJoyActive = false;
-                    mJoyThumbX = mJoyBaseX;
-                    mJoyThumbY = mJoyBaseY;
-                    resetJoystickKeys();
-                }
-                cancelLookMotion();
-                for (TouchButton btn : mButtons) {
-                    if (btn.isPressed) {
-                        btn.isPressed = false;
-                        btn.pointerId = -1;
-                        sendButtonEvent(btn, false);
-                    }
-                }
-                invalidate();
+            case MotionEvent.ACTION_CANCEL:
+                cancelActiveTouches();
                 break;
-            }
         }
 
         return true;
@@ -714,35 +715,20 @@ public class TouchOverlayView extends View {
                 || "pda".equals(btn.id) || "qload".equals(btn.id))) {
             cancelLookMotion();
         }
-        if (btn.isMouseLeft) {
-            boolean anyLeftPressed = false;
+        if (btn.isMouseLeft || btn.isMouseRight) {
+            boolean anyPressed = false;
             for (TouchButton b : mButtons) {
-                if (b.isMouseLeft && b.isPressed) {
-                    anyLeftPressed = true;
+                if (b.isPressed && (btn.isMouseLeft ? b.isMouseLeft : b.isMouseRight)) {
+                    anyPressed = true;
                     break;
                 }
             }
-            if (anyLeftPressed) {
-                mCurrentMouseButtonState |= MotionEvent.BUTTON_PRIMARY;
-                SDLActivity.onNativeMouse(mCurrentMouseButtonState, MotionEvent.ACTION_DOWN, 0, 0, true);
-            } else {
-                mCurrentMouseButtonState &= ~MotionEvent.BUTTON_PRIMARY;
-                SDLActivity.onNativeMouse(mCurrentMouseButtonState, MotionEvent.ACTION_UP, 0, 0, true);
-            }
-        } else if (btn.isMouseRight) {
-            boolean anyRightPressed = false;
-            for (TouchButton b : mButtons) {
-                if (b.isMouseRight && b.isPressed) {
-                    anyRightPressed = true;
-                    break;
-                }
-            }
-            if (anyRightPressed) {
-                mCurrentMouseButtonState |= MotionEvent.BUTTON_SECONDARY;
-                SDLActivity.onNativeMouse(mCurrentMouseButtonState, MotionEvent.ACTION_DOWN, 0, 0, true);
-            } else {
-                mCurrentMouseButtonState &= ~MotionEvent.BUTTON_SECONDARY;
-                SDLActivity.onNativeMouse(mCurrentMouseButtonState, MotionEvent.ACTION_UP, 0, 0, true);
+            int mask = btn.isMouseLeft ? MotionEvent.BUTTON_PRIMARY : MotionEvent.BUTTON_SECONDARY;
+            int state = anyPressed ? mCurrentMouseButtonState | mask : mCurrentMouseButtonState & ~mask;
+            if (state != mCurrentMouseButtonState) {
+                mCurrentMouseButtonState = state;
+                int action = anyPressed ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP;
+                SDLActivity.onNativeMouse(state, action, 0, 0, true);
             }
         } else {
             if (pressed) {
