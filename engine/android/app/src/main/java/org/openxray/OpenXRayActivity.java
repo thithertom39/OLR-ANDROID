@@ -1,5 +1,6 @@
 package org.openxray;
 
+import android.app.ActivityManager;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Build;
@@ -18,6 +19,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.annotation.Keep;
 import androidx.appcompat.app.AlertDialog;
 
 import org.libsdl.app.SDLActivity;
@@ -43,6 +45,18 @@ public class OpenXRayActivity extends SDLActivity {
     private View mLoadingOverlay;
     private boolean mUnlockFps;
     private SurfaceHolder.Callback mRefreshRateCallback;
+
+    @Keep // Called on the SDL thread at startup prefetch checkpoints.
+    public boolean isSystemMemoryLowForPrefetch(String stage) {
+        ActivityManager manager = getSystemService(ActivityManager.class);
+        if (manager == null) return false;
+        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(memory);
+        AppLog.i("Memory", "Prefetch " + stage + ": lowMemory=" + memory.lowMemory
+                + ", availableKiB=" + memory.availMem / 1024
+                + ", thresholdKiB=" + memory.threshold / 1024);
+        return memory.lowMemory;
+    }
 
     @Override
     protected String[] getLibraries() {

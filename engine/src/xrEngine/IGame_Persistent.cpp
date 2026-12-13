@@ -9,6 +9,11 @@
 #include "StringTable/StringTable.h"
 #include "xrScriptEngine/script_engine.hpp"
 
+#if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
+#include <SDL_system.h>
+#include <jni.h>
+#endif
+
 #ifndef _EDITOR
 #include "Environment.h"
 #include "IGame_Level.h"
@@ -410,6 +415,47 @@ void IGame_Persistent::OnGameStart()
 }
 
 #ifndef _EDITOR
+#if defined(XR_PLATFORM_ANDROID)
+static bool skipPrefetchForMemoryPressure(pcstr stage)
+{
+    if (strstr(Core.Params, "-android_keep_prefetch"))
+        return false;
+
+    auto* env = static_cast<JNIEnv*>(SDL_AndroidGetJNIEnv());
+    if (!env || env->ExceptionCheck())
+        return false;
+    if (env->PushLocalFrame(4) != JNI_OK)
+    {
+        if (env->ExceptionCheck())
+            env->ExceptionClear();
+        return false;
+    }
+
+    bool lowMemory = false;
+    const auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
+    const auto activityClass = activity ? env->GetObjectClass(activity) : nullptr;
+    const auto query = activityClass ? env->GetMethodID(activityClass, "isSystemMemoryLowForPrefetch", "(Ljava/lang/String;)Z") : nullptr;
+    if (query)
+    {
+        const auto label = env->NewStringUTF(stage);
+        if (label)
+            lowMemory = env->CallBooleanMethod(activity, query, label) == JNI_TRUE;
+    }
+    if (env->ExceptionCheck())
+    {
+        env->ExceptionClear();
+        lowMemory = false;
+        Msg("! [prefetch] Android memory status unavailable before %s", stage);
+    }
+    env->PopLocalFrame(nullptr);
+
+    if (lowMemory)
+        Msg("* [prefetch] Android reports low memory before %s; skipping remaining prefetch (peak_rss_kib=%zu)",
+            stage, Memory.mem_usage());
+    return lowMemory;
+}
+#endif
+
 void IGame_Persistent::Prefetch()
 {
     ZoneScoped;
@@ -419,16 +465,24 @@ void IGame_Persistent::Prefetch()
     timer.Start();
     const auto memoryBefore = Memory.mem_usage();
 
+#if defined(XR_PLATFORM_ANDROID)
+    if (skipPrefetchForMemoryPressure("objects"))
+        return;
+#endif
     Log("Loading objects...");
     ObjectPool.prefetch();
 #if defined(XR_PLATFORM_ANDROID)
     const auto memoryAfterObjects = Memory.mem_usage();
+    if (skipPrefetchForMemoryPressure("models"))
+        return;
 #endif
 
     Log("Loading models...");
     GEnv.Render->models_Prefetch();
 #if defined(XR_PLATFORM_ANDROID)
     const auto memoryAfterModels = Memory.mem_usage();
+    if (skipPrefetchForMemoryPressure("textures"))
+        return;
 #endif
 
     Log("Loading textures...");
