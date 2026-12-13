@@ -190,7 +190,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     }
 
     using LoadClock = std::chrono::steady_clock;
-    static const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
+    const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
     const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     ft::TextureLoadScope loadTrace(audit, fn);
 
@@ -290,11 +290,42 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     const bool compressedUpload = gli::is_compressed(uploadFormat);
     gli::gl::format const format = GL.translate(uploadFormat, texture.swizzles());
     GLenum target = GL.translate(texture.target());
+    ret_desc = target;
+    const glm::tvec3<GLsizei> tex_extent(texture.extent());
 
     const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     unsigned errors = 0;
+    const auto textureOutOfMemory = [&](const char* stage, int face = -1, int mip = -1) -> GLuint {
+        Msg("! OpenGL: GL_OUT_OF_MEMORY during %s for '%s' (%dx%dx%d, format=0x%x, face=%d, mip=%d)",
+            stage, fn, tex_extent.x, tex_extent.y, tex_extent.z, static_cast<unsigned>(format.Internal), face, mip);
+        if (pTexture)
+            GLTextureBindings::DeleteTextures(1, &pTexture);
+        return 0;
+    };
+    const auto collectTextureErrors = [&](const char* stage) {
+        bool outOfMemory = false;
+        // Limit error recovery if the driver keeps reporting an error.
+        for (unsigned i = 0; i < 16; ++i)
+        {
+            const GLenum error = glGetError();
+            if (error == GL_NO_ERROR)
+                break;
+            ++errors;
+            outOfMemory |= error == GL_OUT_OF_MEMORY;
+            if (error != GL_OUT_OF_MEMORY)
+                Msg("! OpenGL: 0x%x during %s for '%s'", error, stage, fn);
+        }
+        return outOfMemory;
+    };
     loadTrace.mark(ft::TextureLoadPhase::Allocate);
     glGenTextures(1, &pTexture);
+    if (!pTexture)
+    {
+        if (collectTextureErrors("texture creation"))
+            return textureOutOfMemory("texture creation");
+        Msg("! OpenGL: no texture name for '%s'", fn);
+        return 0;
+    }
     GLTextureBindings::Bind(target, pTexture);
 
     glTexParameteri(target, GL_TEXTURE_BASE_LEVEL, 0);
@@ -318,40 +349,31 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
         glTexParameteriv(target, GL_TEXTURE_SWIZZLE_RGBA, &format.Swizzles[gli::SWIZZLE_RED]);
 #endif
 
-    glm::tvec3<GLsizei> const tex_extent(texture.extent());
+    // Storage selection must use its own error, rather than a pending error
+    // from creating, configuring or previously using another GL object.
+    if (collectTextureErrors("texture setup or preceding GL commands"))
+        return textureOutOfMemory("texture setup or preceding GL commands");
 
-    GLenum err;
-    bool use_storage = true;
     switch (texture.target())
     {
     case gli::TARGET_2D:
     case gli::TARGET_CUBE:
         glTexStorage2D(target, static_cast<GLint>(texture.levels()), format.Internal,
                        tex_extent.x, tex_extent.y);
-        err = glGetError();
-        if (err != GL_NO_ERROR)
-        {
-            ++errors;
-            use_storage = false;
-            while (glGetError() != GL_NO_ERROR); // clear errors
-        }
         break;
     case gli::TARGET_3D:
     case gli::TARGET_CUBE_ARRAY:
         glTexStorage3D(target, static_cast<GLint>(texture.levels()), format.Internal,
                        tex_extent.x, tex_extent.y, tex_extent.z);
-        err = glGetError();
-        if (err != GL_NO_ERROR)
-        {
-            ++errors;
-            use_storage = false;
-            while (glGetError() != GL_NO_ERROR); // clear errors
-        }
         break;
     default:
         NODEFAULT;
         break;
     }
+    const unsigned errorsBeforeStorage = errors;
+    if (collectTextureErrors("immutable texture storage"))
+        return textureOutOfMemory("immutable texture storage");
+    const bool use_storage = errors == errorsBeforeStorage;
 
     // Client uploads consume the input before returning, so one image buffer
     // is enough for every face and mip. GPU storage and the upload order are unchanged.
@@ -403,12 +425,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                                         0, static_cast<GLsizei>(texture.size(level)),
                                         data);
                         }
-                        err = glGetError();
-                        if (err != GL_NO_ERROR)
-                        {
-                            ++errors;
-                            Msg("! OpenGL: 0x%x: Invalid 2D compressed texture: '%s'", err, fn);
-                        }
                     }
                     else
                     {
@@ -426,13 +442,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                                         0, format.External, format.Type,
                                         data);
                         }
-                        err = glGetError();
-                        if (err != GL_NO_ERROR)
-                        {
-                            ++errors;
-                            Msg("! OpenGL: 0x%x: Invalid 2D texture: '%s'", err, fn);
-                        }
-
                     }
                     break;
                 }
@@ -455,12 +464,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                                         0, static_cast<GLsizei>(texture.size(level)),
                                         data);
                         }
-                        err = glGetError();
-                        if (err != GL_NO_ERROR)
-                        {
-                            ++errors;
-                            Msg("! OpenGL: 0x%x: Invalid compressed 3D texture: '%s'", err, fn);
-                        }
                     }
                     else
                     {
@@ -478,18 +481,22 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                                         0, format.External, format.Type,
                                         data);
                         }
-                        err = glGetError();
-                        if (err != GL_NO_ERROR)
-                        {
-                            ++errors;
-                            Msg("! OpenGL: 0x%x: Invalid 3D texture: '%s'", err, fn);
-                        }
                     }
                     break;
                 }
+
                 default:
                     NODEFAULT;
                     break;
+                }
+                const GLenum uploadError = glGetError();
+                if (uploadError == GL_OUT_OF_MEMORY)
+                    return textureOutOfMemory("texture upload", static_cast<int>(face), static_cast<int>(level));
+                if (uploadError != GL_NO_ERROR)
+                {
+                    ++errors;
+                    Msg("! OpenGL: 0x%x during texture upload for '%s' (face=%zu, mip=%zu)",
+                        uploadError, fn, face, level);
                 }
             }
         }
@@ -509,7 +516,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
         }
         textureBytes *= texture.faces();
     }
-    ret_desc = target;
     ret_msize = pTexture ? textureBytes : 0;
 
     if (audit)

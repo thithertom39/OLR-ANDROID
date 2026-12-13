@@ -375,7 +375,7 @@ void CResourceManager::DeferredUpload()
     ZoneScoped;
 
 #if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
-    static const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
+    const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
     CTimer timer;
     auto reportBatch = [&](pcstr stage, u64 durationMs)
     {
