@@ -19,12 +19,14 @@ enum MainLoopSlot
 void mainloop_mark(int slot, const char* tag);
 void reset_mark(const char* tag);
 void set_background(bool background);
+void set_level_loading(bool loading);
 void shutdown(); // SDL/frame thread, before engine resources are destroyed.
 } // namespace ft
 
 #define FT_ML(slot, tag) ::ft::mainloop_mark((slot), (tag))
 #define FT_RESET(tag) ::ft::reset_mark(tag)
 #define FT_BACKGROUND(background) ::ft::set_background(background)
+#define FT_LEVEL_LOADING(loading) ::ft::set_level_loading(loading)
 #define FT_SHUTDOWN() ::ft::shutdown()
 
 #else
@@ -32,6 +34,7 @@ void shutdown(); // SDL/frame thread, before engine resources are destroyed.
 #define FT_ML(slot, tag) ((void)0)
 #define FT_RESET(tag) ((void)0)
 #define FT_BACKGROUND(background) ((void)0)
+#define FT_LEVEL_LOADING(loading) ((void)0)
 #define FT_SHUTDOWN() ((void)0)
 
 #endif
@@ -48,22 +51,24 @@ enum class TextureLoadPhase
 
 #if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
 
-ENGINE_API void texture_load_begin(const char* path);
+ENGINE_API bool texture_load_begin(const char* path, bool detailed);
 ENGINE_API void texture_load_mark(TextureLoadPhase phase, int face, int mip);
 ENGINE_API void texture_load_end();
 
 class TextureLoadScope
 {
 public:
-    TextureLoadScope(bool enabled, const char* path) : enabled(enabled)
-    {
-        if (enabled)
-            texture_load_begin(path);
-    }
+    TextureLoadScope(bool detailed, const char* path) : enabled(texture_load_begin(path, detailed)) {}
     ~TextureLoadScope() { finish(); }
 
     TextureLoadScope(const TextureLoadScope&) = delete;
     TextureLoadScope& operator=(const TextureLoadScope&) = delete;
+
+    void fallback(const char* path) const
+    {
+        if (enabled)
+            texture_load_begin(path, true);
+    }
 
     void mark(TextureLoadPhase phase, int face = -1, int mip = -1) const
     {
@@ -90,6 +95,7 @@ class TextureLoadScope
 {
 public:
     TextureLoadScope(bool, const char*) {}
+    void fallback(const char*) const {}
     void mark(TextureLoadPhase, int = -1, int = -1) const {}
     void finish() {}
 };

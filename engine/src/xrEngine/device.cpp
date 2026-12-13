@@ -111,6 +111,8 @@ std::atomic<uint64_t> g_frame{0};
 std::atomic<uint64_t> g_hb{0};
 std::atomic<bool>     g_background{false};
 std::atomic<bool>     g_installed{false};
+std::atomic<bool>     g_level_loading{false};
+std::atomic<uint64_t> g_texture_progress{0};
 
 // How long per-phase logging stays on after startup and after a level change.
 // Measured in frames, so keep it small: at 4 fps the previous 300-frame window
@@ -120,7 +122,7 @@ constexpr uint64_t kVerboseFrames = 40;
 std::atomic<uint64_t> g_verbose_until{kVerboseFrames};
 
 pthread_t g_frame_thread;
-pid_t g_frame_tid = 0;
+std::atomic<pid_t> g_frame_tid{0};
 pthread_t g_watchdog_thread;
 std::atomic<bool> g_watchdog_stop{false};
 pthread_mutex_t g_watchdog_mtx = PTHREAD_MUTEX_INITIALIZER;
@@ -130,7 +132,7 @@ struct sigaction g_previous_probe_action;
 // rolling window of checkpoint tags leading to the current phase
 constexpr int kTrail = 28;
 char g_trail[kTrail][44];
-std::atomic<int> g_trail_n{0};
+uint64_t g_trail_n = 0;
 pthread_mutex_t g_trail_mtx = PTHREAD_MUTEX_INITIALIZER;
 
 inline bool verbose() { return g_frame.load(std::memory_order_relaxed) <= g_verbose_until.load(std::memory_order_relaxed); }
@@ -147,13 +149,25 @@ void set_background(bool background)
     g_background.store(background, std::memory_order_release);
 }
 
+void set_level_loading(bool loading)
+{
+    g_level_loading.store(loading, std::memory_order_relaxed);
+}
+
 void note(const char* tag)
 {
-    const int idx = g_trail_n.fetch_add(1, std::memory_order_relaxed) % kTrail;
     pthread_mutex_lock(&g_trail_mtx);
+    const int idx = g_trail_n++ % kTrail;
     snprintf(g_trail[idx], sizeof(g_trail[idx]), "%s", tag);
     pthread_mutex_unlock(&g_trail_mtx);
     bump();
+}
+
+void reset_trail()
+{
+    pthread_mutex_lock(&g_trail_mtx);
+    g_trail_n = 0;
+    pthread_mutex_unlock(&g_trail_mtx);
 }
 
 inline void set_phase(int p) { g_phase.store(p, std::memory_order_relaxed); bump(); }
@@ -175,7 +189,10 @@ void emit_to_file(const char* buf, bool flush_now)
     snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d.%03d | ",
         t.tm_hour, t.tm_min, t.tm_sec, (int)(ts.tv_nsec / 1000000));
 
-    pthread_mutex_lock(&g_ftf_mtx);
+    if (flush_now)
+        pthread_mutex_lock(&g_ftf_mtx);
+    else if (pthread_mutex_trylock(&g_ftf_mtx) != 0)
+        return;
     if (g_ftf)
     {
         fputs(stamp, g_ftf);
@@ -313,14 +330,20 @@ void dump_probe_snapshot(const char* why, const ProbeSnapshot& snapshot)
     }
     else
         alog("    no supported signal context was available");
-    int n = g_trail_n.load(std::memory_order_relaxed);
-    if (n > kTrail)
-        n = kTrail;
     alog("    --- checkpoint trail (oldest->newest) ---");
-    pthread_mutex_lock(&g_trail_mtx);
-    for (int i = 0; i < n; ++i)
-        alog("    . %s", g_trail[i]);
+    if (pthread_mutex_trylock(&g_trail_mtx) != 0)
+    {
+        alog("    <checkpoint trail is being updated>");
+        return;
+    }
+    char trail[kTrail][44];
+    const int count = static_cast<int>(std::min<uint64_t>(g_trail_n, kTrail));
+    const uint64_t first = g_trail_n - count;
+    for (int i = 0; i < count; ++i)
+        memcpy(trail[i], g_trail[(first + i) % kTrail], sizeof(trail[i]));
     pthread_mutex_unlock(&g_trail_mtx);
+    for (int i = 0; i < count; ++i)
+        alog("    . %s", trail[i]);
 }
 
 // ---------------------------------------------------------------------------
@@ -500,14 +523,21 @@ struct TextureLoadSnapshot
 static std::mutex textureLoadMutex;
 static TextureLoadSnapshot activeTextureLoad;
 
-void texture_load_begin(const char* path)
+bool texture_load_begin(const char* path, bool detailed)
 {
+    if (!g_installed.load(std::memory_order_acquire) || (!detailed && !g_level_loading.load(std::memory_order_relaxed)))
+        return false;
+    const pid_t tid = gettid();
+    if (tid != g_frame_tid.load(std::memory_order_relaxed))
+        return false;
     const std::lock_guard<std::mutex> lock(textureLoadMutex);
-    activeTextureLoad.tid = gettid();
+    activeTextureLoad.tid = tid;
     activeTextureLoad.phase = TextureLoadPhase::Read;
     activeTextureLoad.face = -1;
     activeTextureLoad.mip = -1;
     snprintf(activeTextureLoad.path, sizeof(activeTextureLoad.path), "%s", path);
+    g_texture_progress.fetch_add(1, std::memory_order_relaxed);
+    return true;
 }
 
 void texture_load_mark(TextureLoadPhase phase, int face, int mip)
@@ -518,13 +548,17 @@ void texture_load_mark(TextureLoadPhase phase, int face, int mip)
     activeTextureLoad.phase = phase;
     activeTextureLoad.face = face;
     activeTextureLoad.mip = mip;
+    g_texture_progress.fetch_add(1, std::memory_order_relaxed);
 }
 
 void texture_load_end()
 {
     const std::lock_guard<std::mutex> lock(textureLoadMutex);
     if (activeTextureLoad.tid == gettid())
+    {
         activeTextureLoad.tid = 0;
+        g_texture_progress.fetch_add(1, std::memory_order_relaxed);
+    }
 }
 
 static void log_active_texture_load()
@@ -552,8 +586,14 @@ void* watchdog_main(void*)
 {
     pthread_setname_np(pthread_self(), "xr_watchdog");
     using Clock = std::chrono::steady_clock;
+    constexpr auto stallTimeout = std::chrono::seconds(12);
+    const auto probeInterval = std::chrono::seconds(strstr(Core.Params, "-gles_texture_audit") ? 1 : 5);
     uint64_t last_hb = g_hb.load(std::memory_order_relaxed);
+    uint64_t lastTextureProgress = g_texture_progress.load(std::memory_order_relaxed);
     auto lastProgress = Clock::now();
+    Clock::time_point lastTextureStep{};
+    Clock::time_point lastLoadingReport{};
+    Clock::time_point lastProbeReport{};
     Clock::time_point lastHeavyDump{};
     while (!g_watchdog_stop.load(std::memory_order_acquire))
     {
@@ -569,30 +609,58 @@ void* watchdog_main(void*)
             break;
         const auto now = Clock::now();
         const auto hb = g_hb.load(std::memory_order_relaxed);
+        const auto textureProgress = g_texture_progress.load(std::memory_order_relaxed);
         if (g_background.load(std::memory_order_acquire) || hb != last_hb)
         {
             last_hb = hb;
             lastProgress = now;
+            lastTextureProgress = textureProgress;
+            lastTextureStep = {};
+            lastLoadingReport = {};
+            lastProbeReport = {};
             lastHeavyDump = {};
             continue;
         }
+        if (textureProgress != lastTextureProgress)
+        {
+            lastTextureProgress = textureProgress;
+            lastTextureStep = now;
+            lastHeavyDump = {};
+        }
         const auto idle = now - lastProgress;
-        if (idle < std::chrono::seconds(12))
+        if (idle < stallTimeout)
             continue;
+        if (lastTextureStep != Clock::time_point{} && now - lastTextureStep < stallTimeout)
+        {
+            if (lastLoadingReport == Clock::time_point{} || now - lastLoadingReport >= std::chrono::seconds(30))
+            {
+                lastLoadingReport = now;
+                char progress[192];
+                snprintf(progress, sizeof(progress), "[ft] GLES texture loading is progressing after %.1fs without a frame checkpoint (step=%llu)",
+                    std::chrono::duration<double>(idle).count(), static_cast<unsigned long long>(textureProgress));
+                __android_log_write(ANDROID_LOG_INFO, TAG, progress);
+                emit_to_file(progress, /*flush_now*/ true);
+                log_active_texture_load();
+                log_memory_fields("/proc/self/status", {"VmRSS:", "VmHWM:", "VmSwap:"});
+            }
+            continue;
+        }
+        if (lastProbeReport != Clock::time_point{} && now - lastProbeReport < probeInterval)
+            continue;
+        lastProbeReport = now;
         const int ph = g_phase.load(std::memory_order_relaxed);
         const uint64_t fr = g_frame.load(std::memory_order_relaxed);
         char why[256];
-        snprintf(why, sizeof(why), "no observed frame progress for %.1fs; phase=%s; frames_done=%llu; probing...",
+        snprintf(why, sizeof(why), "no frame checkpoint for %.1fs and no recent texture progress; phase=%s; frames_done=%llu; probing...",
             std::chrono::duration<double>(idle).count(), phase_name(ph), (unsigned long long)fr);
         alog("*** OpenXRay STALL: %s", why);
 
-        // Kernel-side state first: works even when the thread cannot run userspace
-        // code at all, so it survives a hard D-state driver hang.
+        // Read kernel-side state even when the thread cannot run the signal handler.
         if (lastHeavyDump == Clock::time_point{} || now - lastHeavyDump >= std::chrono::seconds(30))
         {
             lastHeavyDump = now;
             log_active_texture_load();
-            log_proc("FRAME THREAD", g_frame_tid);
+            log_proc("FRAME THREAD", g_frame_tid.load(std::memory_order_relaxed));
             log_memory_fields("/proc/self/status", {"VmRSS:", "VmHWM:", "VmSwap:", "RssAnon:", "RssFile:", "RssShmem:"});
             log_memory_fields("/proc/meminfo", {"MemAvailable:", "SwapFree:"});
             dump_all_threads();
@@ -633,15 +701,16 @@ void install()
     if (g_installed.exchange(true))
         return;
     g_frame_thread = pthread_self();
-    g_frame_tid = gettid();
+    g_frame_tid.store(gettid(), std::memory_order_relaxed);
     g_watchdog_stop.store(false, std::memory_order_release);
     g_probe_state.store(PROBE_IDLE, std::memory_order_relaxed);
     g_probe_snapshot = {};
     g_frame.store(0, std::memory_order_relaxed);
     g_hb.store(0, std::memory_order_relaxed);
+    g_texture_progress.store(0, std::memory_order_relaxed);
     g_background.store(false, std::memory_order_relaxed);
     g_verbose_until.store(kVerboseFrames, std::memory_order_relaxed);
-    g_trail_n.store(0, std::memory_order_relaxed);
+    reset_trail();
     g_ftf_path[0] = 0;
 
     // Open the trace log in the game folder (engine chdir'ed there at init).
@@ -718,6 +787,7 @@ void shutdown()
     if (g_ftf) fclose(g_ftf);
     g_ftf = nullptr;
     pthread_mutex_unlock(&g_ftf_mtx);
+    g_level_loading.store(false, std::memory_order_relaxed);
     g_installed.store(false, std::memory_order_release);
 }
 
@@ -726,7 +796,7 @@ void level_changed(IGame_Level* lvl)
 {
     const uint64_t fr = g_frame.load(std::memory_order_relaxed);
     g_verbose_until.store(fr + kVerboseFrames, std::memory_order_relaxed);
-    g_trail_n.store(0, std::memory_order_relaxed);
+    reset_trail();
     alog("[ft] === LEVEL STATE CHANGE: g_pGameLevel=%p (verbose through frame %llu) ===",
         lvl, (unsigned long long)(fr + kVerboseFrames));
 }

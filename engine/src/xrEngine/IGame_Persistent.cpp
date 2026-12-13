@@ -5,6 +5,7 @@
 #include "GameFont.h"
 #include "ILoadingScreen.h"
 #include "PerformanceAlert.hpp"
+#include "frame_trace.h"
 #include "StringTable/StringTable.h"
 #include "xrScriptEngine/script_engine.hpp"
 
@@ -461,6 +462,7 @@ void IGame_Persistent::LoadBegin()
     ll_dwReference++;
     if (1 == ll_dwReference)
     {
+        FT_LEVEL_LOADING(true);
         loaded = false;
         phase_timer.Start();
         load_stage = 0;
@@ -472,6 +474,7 @@ void IGame_Persistent::LoadEnd()
     ll_dwReference--;
     if (0 == ll_dwReference)
     {
+        FT_LEVEL_LOADING(false);
         Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
 #if defined(XR_PLATFORM_ANDROID)
         Msg("* phase peak_rss_kib: %zu", Memory.mem_usage());

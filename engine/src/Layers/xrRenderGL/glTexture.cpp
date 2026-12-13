@@ -214,6 +214,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
 
     size_t img_size = 0;
     const auto readTexture = [&](pcstr path) {
+        if (path != fn)
+            loadTrace.fallback(path);
         IReader* reader = FS.r_open(path);
         if (!reader)
         {
