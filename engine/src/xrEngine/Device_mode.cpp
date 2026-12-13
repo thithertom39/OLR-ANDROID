@@ -233,7 +233,7 @@ void CRenderDevice::UpdateWindowRects()
     m_rcWindowBounds.h += bottom;
 }
 
-void CRenderDevice::SelectResolution(const bool windowed)
+void CRenderDevice::SelectResolution([[maybe_unused]] const bool windowed)
 {
     // Dedicated server hardcoded resolution
     // XXX: to be removed
@@ -250,6 +250,9 @@ void CRenderDevice::SelectResolution(const bool windowed)
         psDeviceMode.Height = current.h;
         psDeviceMode.RefreshRate = current.refresh_rate;
     }
+#ifndef __ANDROID__
+    // Android keeps the SDL/EGL drawable at the display size. Its requested
+    // vid_mode is an offscreen framebuffer size, independent of display modes.
     else if (windowed && psDeviceMode.WindowStyle == rsWindowed)
     {
         FitWindowedResolutionToDisplay(psDeviceMode.Width, psDeviceMode.Height, psDeviceMode.Monitor, m_sdlWnd);
@@ -287,6 +290,8 @@ void CRenderDevice::SelectResolution(const bool windowed)
             psDeviceMode.RefreshRate = closest.refresh_rate;
         }
     }
+
+#endif
 
     // psDeviceMode.* stays the *requested* size; dwWidth/dwHeight are what the
     // renderer actually uses, and everything downstream (every R2 render
