@@ -250,8 +250,9 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         {
             bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr;
 #ifdef XR_PLATFORM_ANDROID
-            // Avoid holding all six decoded faces while allocating the GLES image.
-            streamDxt |= texture.target() == gli::TARGET_CUBE;
+            // Reuse one decoded image for a cubemap or a 2D mip chain.
+            streamDxt |= texture.target() == gli::TARGET_CUBE ||
+                (texture.target() == gli::TARGET_2D && texture.levels() > 1);
 #endif
             if (streamDxt && !strstr(Core.Params, "-gles_texture_full_dxt_decode") &&
                 (texture.target() == gli::TARGET_2D || texture.target() == gli::TARGET_CUBE))
