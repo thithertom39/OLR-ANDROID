@@ -33,15 +33,24 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount /*= 1*/
     sampleCount = SampleCount;
 
     // Get caps
-    GLint max_width, max_height;
-#ifdef XR_PLATFORM_APPLE
-    // https://developer.apple.com/library/archive/documentation/GraphicsImaging/Conceptual/OpenGL-MacProgGuide/opengl_offscreen/opengl_offscreen.html
-    CHK_GL(glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_width));
-    max_height = max_width;
- #else
-    CHK_GL(glGetIntegerv(GL_MAX_FRAMEBUFFER_WIDTH, &max_width));
-    CHK_GL(glGetIntegerv(GL_MAX_FRAMEBUFFER_HEIGHT, &max_height));
- #endif
+    GLint max_width = 0, max_height = 0;
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+    const bool has_framebuffer_limits = GLAD_GL_ES_VERSION_3_1;
+#elif defined(XR_PLATFORM_APPLE)
+    constexpr bool has_framebuffer_limits = false;
+#else
+    constexpr bool has_framebuffer_limits = true;
+#endif
+    if (has_framebuffer_limits)
+    {
+        CHK_GL(glGetIntegerv(GL_MAX_FRAMEBUFFER_WIDTH, &max_width));
+        CHK_GL(glGetIntegerv(GL_MAX_FRAMEBUFFER_HEIGHT, &max_height));
+    }
+    else
+    {
+        CHK_GL(glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_width));
+        max_height = max_width;
+    }
 
     // Check width-and-height of render target surface
     // XXX: While seemingly silly, assert w/h are positive?
@@ -60,7 +69,7 @@ void CRT::create(LPCSTR Name, u32 w, u32 h, D3DFORMAT f, u32 SampleCount /*= 1*/
         CHK_GL(glTexStorage2D(GL_TEXTURE_2D, 1, glTextureUtils::ConvertTextureFormat(fmt), w, h));
 
     pTexture = RImplementation.Resources->_CreateTexture(Name);
-    pTexture->surface_set(target, pRT);
+    pTexture->surface_set(target, pRT, w, h);
 
     // OpenGL doesn't differentiate between color and depth targets
     pZRT = pRT;

@@ -122,7 +122,7 @@ void CRenderTarget::build_textures()
             GLTextureBindings::Bind(GL_TEXTURE_2D, t_noise_surf[it1]);
             CHK_GL(glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, TEX_jitter, TEX_jitter));
             t_noise[it1] = RImplementation.Resources->_CreateTexture(name);
-            t_noise[it1]->surface_set(GL_TEXTURE_2D, t_noise_surf[it1]);
+            t_noise[it1]->surface_set(GL_TEXTURE_2D, t_noise_surf[it1], TEX_jitter, TEX_jitter);
         }
 
         // Fill it,
@@ -158,7 +158,7 @@ void CRenderTarget::build_textures()
         GLTextureBindings::Bind(GL_TEXTURE_2D, t_noise_surf[it]);
         CHK_GL(glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA32F, TEX_jitter, TEX_jitter));
         t_noise[it] = RImplementation.Resources->_CreateTexture(name);
-        t_noise[it]->surface_set(GL_TEXTURE_2D, t_noise_surf[it]);
+        t_noise[it]->surface_set(GL_TEXTURE_2D, t_noise_surf[it], TEX_jitter, TEX_jitter);
 
         // Fill it,
         static const int HBAOPitch = TEX_jitter * sampleSize * sizeof(float);
@@ -197,7 +197,7 @@ void CRenderTarget::build_textures()
             GLTextureBindings::Bind(GL_TEXTURE_2D, t_noise_surf_mipped);
             CHK_GL(glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, TEX_jitter, TEX_jitter));
             t_noise_mipped = RImplementation.Resources->_CreateTexture(r2_jitter_mipped);
-            t_noise_mipped->surface_set(GL_TEXTURE_2D, t_noise_surf_mipped);
+            t_noise_mipped->surface_set(GL_TEXTURE_2D, t_noise_surf_mipped, TEX_jitter, TEX_jitter);
 
             //	Update texture. Generate mips.
             GLTextureBindings::Bind(GL_TEXTURE_2D, t_noise_surf_mipped);

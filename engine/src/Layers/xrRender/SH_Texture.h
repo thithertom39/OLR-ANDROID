@@ -1,6 +1,7 @@
 #pragma once
 
 #include "xrCore/xr_resource.h"
+#include <utility>
 
 class CAviPlayerCustom;
 class ENGINE_API CTheoraSurface;
@@ -78,7 +79,7 @@ public:
     void surface_set(ID3DBaseTexture* surf);
     [[nodiscard]] ID3DBaseTexture* surface_get() const;
 #elif defined(USE_OGL)
-    void surface_set(GLenum target, GLuint surf);
+    void surface_set(GLenum target, GLuint surf, u32 width = 0, u32 height = 0);
     [[nodiscard]] GLuint surface_get() const;
 #else
 #   error No graphics API selected or enabled!
@@ -193,6 +194,7 @@ private:
     GLuint pBuffer;
     // Sequence data
     xr_vector<GLuint> seqDATA;
+    xr_vector<std::pair<GLint, GLint>> seqDimensions;
     // Description
     GLint m_width;
     GLint m_height;

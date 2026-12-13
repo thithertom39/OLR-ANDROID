@@ -41,6 +41,8 @@ CTexture::CTexture()
     pTheora = nullptr;
     desc = GL_TEXTURE_2D;
     desc_cache = 0;
+    m_width = 0;
+    m_height = 0;
     seqMSPF = 0;
     flags.MemoryUsage = 0;
     flags.bLoaded = false;
@@ -57,10 +59,13 @@ CTexture::~CTexture()
     RImplementation.Resources->_DeleteTexture(this);
 }
 
-void CTexture::surface_set(GLenum target, GLuint surf)
+void CTexture::surface_set(GLenum target, GLuint surf, u32 width, u32 height)
 {
     desc = target;
     pSurface = surf;
+    m_width = surf ? static_cast<GLint>(width) : 0;
+    m_height = surf ? static_cast<GLint>(height) : 0;
+    desc_cache = m_width && m_height ? surf : 0;
 }
 
 GLuint CTexture::surface_get() const
@@ -147,17 +152,13 @@ void CTexture::apply_seq(CBackend& cmd_list, u32 dwStage)
     // SEQ
     u32 frame = Device.dwTimeContinual / seqMSPF; //Device.dwTimeGlobal
     u32 frame_data = seqDATA.size();
-    if (flags.seqCycles)
-    {
-        u32 frame_id = frame % (frame_data * 2);
-        if (frame_id >= frame_data) frame_id = frame_data - 1 - frame_id % frame_data;
-        pSurface = seqDATA[frame_id];
-    }
-    else
-    {
-        u32 frame_id = frame % frame_data;
-        pSurface = seqDATA[frame_id];
-    }
+    u32 frame_id = frame % (flags.seqCycles ? frame_data * 2 : frame_data);
+    if (frame_id >= frame_data)
+        frame_id = frame_data * 2 - 1 - frame_id;
+    pSurface = seqDATA[frame_id];
+    m_width = seqDimensions[frame_id].first;
+    m_height = seqDimensions[frame_id].second;
+    desc_cache = m_width && m_height ? pSurface : 0;
 
     GLTextureBindings::Activate(dwStage, CBackend::gles_state_rebind_enabled());
     GLTextureBindings::Bind(desc, pSurface, CBackend::gles_state_rebind_enabled());
@@ -177,10 +178,12 @@ void CTexture::Preload()
 void CTexture::Load()
 {
     flags.bLoaded = true;
-    desc_cache = 0;
     // A loaded sequence has no current surface until its first bind.
     if (pSurface || !seqDATA.empty())
         return;
+    desc_cache = 0;
+    m_width = 0;
+    m_height = 0;
 
     flags.bUser = false;
     flags.MemoryUsage = 0;
@@ -258,6 +261,8 @@ void CTexture::Load()
                 GLTextureBindings::DeleteTextures(1, &pSurface);
                 pSurface = 0;
             }
+            else
+                surface_set(GL_TEXTURE_2D, pTexture, _w, _h);
         }
     }
     else if (FS.exist(fn, "$game_textures$", cName.c_str(), ".avi"))
@@ -294,6 +299,8 @@ void CTexture::Load()
                 xr_delete(pAVI);
                 pSurface = 0;
             }
+            else
+                surface_set(GL_TEXTURE_2D, pTexture, pAVI->m_dwWidth, pAVI->m_dwHeight);
         }
 #endif
     }
@@ -327,29 +334,38 @@ void CTexture::Load()
             {
                 // Load another texture
                 u64 mem = 0;
-                pSurface = RImplementation.texture_load(buffer, mem, desc);
+                GLint width = 0, height = 0;
+                pSurface = RImplementation.texture_load(buffer, mem, desc, width, height);
                 if (pSurface)
                 {
                     // pSurface->SetPriority	(PRIORITY_LOW);
                     seqDATA.push_back(pSurface);
+                    seqDimensions.emplace_back(width, height);
                     flags.MemoryUsage += mem;
                 }
             }
         }
         pSurface = 0;
+        if (!seqDimensions.empty())
+        {
+            m_width = seqDimensions.front().first;
+            m_height = seqDimensions.front().second;
+        }
         FS.r_close(_fs);
     }
     else
     {
         // Normal texture
         u64 mem = 0;
-        pSurface = RImplementation.texture_load(cName.c_str(), mem, desc);
+        pSurface = RImplementation.texture_load(cName.c_str(), mem, desc, m_width, m_height);
 
         // Calc memory usage and preload into vid-mem
         if (pSurface)
         {
             // pSurface->SetPriority	(PRIORITY_NORMAL);
             flags.MemoryUsage = mem;
+            if (m_width && m_height)
+                desc_cache = pSurface;
         }
     }
 
@@ -372,11 +388,15 @@ void CTexture::Unload()
     {
         GLTextureBindings::DeleteTextures(static_cast<GLsizei>(seqDATA.size()), seqDATA.data());
         seqDATA.clear();
+        seqDimensions.clear();
         pSurface = 0;
     }
 
     GLTextureBindings::DeleteTextures(1, &pSurface);
     pSurface = 0;
+    desc_cache = 0;
+    m_width = 0;
+    m_height = 0;
     if (pBuffer)
     {
         CHK_GL(glDeleteBuffers(1, &pBuffer));
@@ -395,6 +415,12 @@ void CTexture::Unload()
 void CTexture::desc_update()
 {
     desc_cache = pSurface;
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+    if (!GLAD_GL_ES_VERSION_3_1)
+        return;
+#endif
+    if (!glGetTexLevelParameteriv)
+        return;
     if (pSurface && (GL_TEXTURE_2D == desc || GL_TEXTURE_2D_MULTISAMPLE == desc))
     {
         // Size queries can run after set_Element and before its draw. Preserve

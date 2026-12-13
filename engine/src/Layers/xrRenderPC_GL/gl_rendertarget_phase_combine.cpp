@@ -80,8 +80,10 @@ void CRenderTarget::phase_combine()
     //*** exposure-pipeline
     u32 gpu_id = Device.dwFrame % HW.Caps.iGPUNum;
     {
-        t_LUM_src->surface_set(GL_TEXTURE_2D, rt_LUM_pool[gpu_id * 2 + 0]->pRT);
-        t_LUM_dest->surface_set(GL_TEXTURE_2D, rt_LUM_pool[gpu_id * 2 + 1]->pRT);
+        const auto& source = rt_LUM_pool[gpu_id * 2 + 0];
+        const auto& destination = rt_LUM_pool[gpu_id * 2 + 1];
+        t_LUM_src->surface_set(GL_TEXTURE_2D, source->pRT, source->dwWidth, source->dwHeight);
+        t_LUM_dest->surface_set(GL_TEXTURE_2D, destination->pRT, destination->dwWidth, destination->dwHeight);
     }
 
     if (RImplementation.o.ssao_hdao)

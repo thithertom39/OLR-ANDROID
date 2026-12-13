@@ -34,7 +34,7 @@ void ColorMapManager::UpdateTexture(const shared_str& strTexName, int iTex)
             _RELEASE(e0);
 #elif defined(USE_OGL)
             GLuint e0 = I->second->surface_get();
-            m_CMap[iTex]->surface_set(GL_TEXTURE_2D, e0);
+            m_CMap[iTex]->surface_set(GL_TEXTURE_2D, e0, I->second->get_Width(), I->second->get_Height());
 #else
 #    error No graphics API selected or in use!
 #endif
@@ -52,7 +52,7 @@ void ColorMapManager::UpdateTexture(const shared_str& strTexName, int iTex)
             _RELEASE(e0);
 #elif defined(USE_OGL)
             GLuint e0 = tmp->surface_get();
-            m_CMap[iTex]->surface_set(GL_TEXTURE_2D, e0);
+            m_CMap[iTex]->surface_set(GL_TEXTURE_2D, e0, tmp->get_Width(), tmp->get_Height());
 #else
 #    error No graphics API selected or in use!
 #endif

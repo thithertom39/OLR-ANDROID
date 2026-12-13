@@ -141,9 +141,11 @@ void fix_texture_name(pstr fn)
         *_ext = 0;
 }
 
-GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
+GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GLint& width, GLint& height)
 {
     ret_msize = 0;
+    width = 0;
+    height = 0;
     R_ASSERT1_CURE(fRName && fRName[0], { return 0; });
 
     GLuint pTexture = 0;
@@ -374,6 +376,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     if (collectTextureErrors("immutable texture storage"))
         return textureOutOfMemory("immutable texture storage");
     const bool use_storage = errors == errorsBeforeStorage;
+    bool levelZeroAllocated = use_storage;
 
     // Client uploads consume the input before returning, so one image buffer
     // is enough for every face and mip. GPU storage and the upload order are unchanged.
@@ -498,6 +501,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                     Msg("! OpenGL: 0x%x during texture upload for '%s' (face=%zu, mip=%zu)",
                         uploadError, fn, face, level);
                 }
+                else if (level == 0)
+                    levelZeroAllocated = true;
             }
         }
     }
@@ -517,6 +522,11 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
         textureBytes *= texture.faces();
     }
     ret_msize = pTexture ? textureBytes : 0;
+    if (levelZeroAllocated)
+    {
+        width = tex_extent.x;
+        height = tex_extent.y;
+    }
 
     if (audit)
     {
