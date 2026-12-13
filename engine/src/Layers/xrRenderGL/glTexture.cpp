@@ -153,6 +153,21 @@ public:
 private:
     GLint previous = 1;
 };
+
+using LoadClock = std::chrono::steady_clock;
+
+struct TextureUpload
+{
+    GLuint id = 0;
+    GLenum target = 0;
+    GLint width = 0;
+    GLint height = 0;
+    u64 bytes = 0;
+    bool outOfMemory = false;
+};
+
+TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, bool audit,
+    LoadClock::time_point readBegin, ft::TextureLoadScope& loadTrace);
 } // namespace
 void fix_texture_name(pstr fn)
 {
@@ -173,7 +188,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     height = 0;
     R_ASSERT1_CURE(fRName && fRName[0], { return 0; });
 
-    GLuint pTexture = 0;
     string_path fname;
     xr_strcpy(fname, fRName);
     fix_texture_name(fname);
@@ -209,38 +223,33 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         }
     }
 
-    using LoadClock = std::chrono::steady_clock;
     const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
-    const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     ft::TextureLoadScope loadTrace(audit, fn);
-
-    size_t img_size = 0;
-    const auto readTexture = [&](pcstr path) {
+    const auto loadTexture = [&](pcstr path, bool ktx) -> TextureUpload {
+        const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
         if (path != fn)
             loadTrace.fallback(path);
         IReader* reader = FS.r_open(path);
         if (!reader)
         {
             Msg("! OpenGL: unable to read texture '%s'", path);
-            return gli::texture();
+            return {};
         }
-        img_size = reader->length();
+        const size_t imgSize = reader->length();
         const auto* data = reinterpret_cast<const char*>(reader->pointer());
-        const char* extension = strext(path);
-        auto result = extension && xr_stricmp(extension, ".ktx") == 0 ?
-            gli::load_ktx(data, img_size) : gli::load_dds(data, img_size);
+        auto texture = ktx ? gli::load_ktx(data, imgSize) : gli::load_dds(data, imgSize);
         FS.r_close(reader); // GLI owns the copied image data.
-        if (result.empty())
-            Msg("! OpenGL: unreadable texture layout '%s' (%zu bytes)", path, img_size);
-        return result;
-    };
-    auto texture = readTexture(fn);
-    if (isKtxOverride && !texture.empty())
-    {
+        if (texture.empty())
+        {
+            Msg("! OpenGL: unreadable texture layout '%s' (%zu bytes)", path, imgSize);
+            return {};
+        }
+
         const auto target = texture.target();
-        bool supported = target == gli::TARGET_2D || target == gli::TARGET_CUBE || target == gli::TARGET_3D;
+        bool supported = target == gli::TARGET_2D || target == gli::TARGET_CUBE || target == gli::TARGET_3D ||
+            (!ktx && target == gli::TARGET_CUBE_ARRAY);
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
-        if (supported && gli::is_compressed(texture.format()) && !gli::has_decoder(texture.format()))
+        if (supported && ktx && gli::is_compressed(texture.format()) && !gli::has_decoder(texture.format()))
         {
             const gli::gl profile(gli::gl::PROFILE_ES30);
             const GLenum internal = profile.translate(texture.format(), texture.swizzles()).Internal;
@@ -250,38 +259,61 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
 #endif
         if (!supported)
         {
-            Msg("! OpenGL: unsupported texture target or format in KTX override '%s'", fn);
-            texture = gli::texture();
+            Msg("! OpenGL: unsupported texture target or format in '%s'", path);
+            return {};
         }
-    }
-    if (texture.empty() && isKtxOverride)
+        return upload_texture(std::move(texture), path, imgSize, audit, readBegin, loadTrace);
+    };
+
+    auto uploaded = loadTexture(fn, isKtxOverride);
+    GLenum expectedTarget = uploaded.target;
+    if (!uploaded.id && !uploaded.outOfMemory && isKtxOverride)
     {
         for (; folderIndex < std::size(folders); ++folderIndex)
         {
             string_path original;
             if (!FS.exist(original, folders[folderIndex], fname, ".dds"))
                 continue;
-            texture = readTexture(original);
-            if (!texture.empty())
+            uploaded = loadTexture(original, false);
+            if (uploaded.target)
+                expectedTarget = uploaded.target;
+            if (uploaded.id)
             {
                 Msg("! OpenGL: using original DDS '%s' after KTX '%s' could not be loaded", original, fn);
-                xr_strcpy(fn, original);
                 break;
             }
+            if (uploaded.outOfMemory)
+                break;
         }
     }
-    if (texture.empty())
+    // The standard missing-texture image is 2D and cannot fill a cube or volume sampler.
+    if (!uploaded.id && !uploaded.outOfMemory && (!expectedTarget || expectedTarget == GL_TEXTURE_2D))
     {
         string_path placeholder;
-        if (!FS.exist(placeholder, "$game_textures$", "ed\\ed_not_existing_texture", ".dds") ||
-            xr_stricmp(fn, placeholder) == 0)
-            return 0;
-        texture = readTexture(placeholder);
-        if (texture.empty())
-            return 0;
-        Msg("! OpenGL: using '%s' in place of '%s'", placeholder, fn);
-        xr_strcpy(fn, placeholder);
+        if (FS.exist(placeholder, "$game_textures$", "ed\\ed_not_existing_texture", ".dds") &&
+            xr_stricmp(fn, placeholder) != 0)
+        {
+            uploaded = loadTexture(placeholder, false);
+            if (uploaded.id)
+                Msg("! OpenGL: using '%s' in place of '%s'", placeholder, fn);
+        }
     }
+    if (uploaded.target || expectedTarget)
+        ret_desc = uploaded.target ? uploaded.target : expectedTarget;
+    if (uploaded.id)
+    {
+        width = uploaded.width;
+        height = uploaded.height;
+        ret_msize = uploaded.bytes;
+    }
+    return uploaded.id;
+}
+
+namespace
+{
+TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, bool audit,
+    LoadClock::time_point readBegin, ft::TextureLoadScope& loadTrace)
+{
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
@@ -370,18 +402,21 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         texture.format();
     const bool compressedUpload = gli::is_compressed(uploadFormat);
     gli::gl::format const format = GL.translate(uploadFormat, texture.swizzles());
-    GLenum target = GL.translate(texture.target());
-    ret_desc = target;
+    const GLenum target = GL.translate(texture.target());
     const glm::tvec3<GLsizei> tex_extent(texture.extent());
 
     const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     unsigned errors = 0;
-    const auto textureOutOfMemory = [&](const char* stage, int face = -1, int mip = -1) -> GLuint {
+    GLuint pTexture = 0;
+    const TextureUpload rejected{0, target};
+    const auto textureOutOfMemory = [&](const char* stage, int face = -1, int mip = -1) -> TextureUpload {
         Msg("! OpenGL: GL_OUT_OF_MEMORY during %s for '%s' (%dx%dx%d, format=0x%x, face=%d, mip=%d)",
             stage, fn, tex_extent.x, tex_extent.y, tex_extent.z, static_cast<unsigned>(format.Internal), face, mip);
         if (pTexture)
             GLTextureBindings::DeleteTextures(1, &pTexture);
-        return 0;
+        TextureUpload result = rejected;
+        result.outOfMemory = true;
+        return result;
     };
     const auto collectTextureErrors = [&](const char* stage) {
         bool outOfMemory = false;
@@ -405,7 +440,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         if (collectTextureErrors("texture creation"))
             return textureOutOfMemory("texture creation");
         Msg("! OpenGL: no texture name for '%s'", fn);
-        return 0;
+        return rejected;
     }
     GLTextureBindings::Bind(target, pTexture);
 
@@ -455,7 +490,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     if (collectTextureErrors("immutable texture storage"))
         return textureOutOfMemory("immutable texture storage");
     const bool use_storage = errors == errorsBeforeStorage;
-    bool levelZeroAllocated = use_storage;
 
     // GLI stores narrow uncompressed rows without the default four-byte padding.
     const ScopedTextureUnpackAlignment unpackAlignment(!compressedUpload && gli::block_size(uploadFormat) % 4 != 0);
@@ -506,7 +540,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
                     }
                     if (error == GL_NO_ERROR)
                         continue; // Each band belongs to the already allocated mip level.
-                    if (error == GL_OUT_OF_MEMORY)
+                    if (error == GL_OUT_OF_MEMORY || collectTextureErrors("banded texture upload"))
                         return textureOutOfMemory("banded texture upload", static_cast<int>(face), static_cast<int>(level));
                     ++errors;
                     Msg("! OpenGL: 0x%x during banded upload for '%s' (face=%zu, mip=%zu), retrying the entire mip",
@@ -612,12 +646,13 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
                     return textureOutOfMemory("texture upload", static_cast<int>(face), static_cast<int>(level));
                 if (uploadError != GL_NO_ERROR)
                 {
-                    ++errors;
                     Msg("! OpenGL: 0x%x during texture upload for '%s' (face=%zu, mip=%zu)",
                         uploadError, fn, face, level);
+                    if (collectTextureErrors("texture upload"))
+                        return textureOutOfMemory("texture upload", static_cast<int>(face), static_cast<int>(level));
+                    GLTextureBindings::DeleteTextures(1, &pTexture);
+                    return rejected;
                 }
-                else if (level == 0)
-                    levelZeroAllocated = true;
             }
         }
     }
@@ -636,13 +671,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         }
         textureBytes *= texture.faces();
     }
-    ret_msize = pTexture ? textureBytes : 0;
-    if (levelZeroAllocated)
-    {
-        width = tex_extent.x;
-        height = tex_extent.y;
-    }
-
     if (audit)
     {
         struct TextureTotals
@@ -664,13 +692,13 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         total.streamed += streaming;
         total.bandUploadCalls += bandUploadCalls;
         total.errors += errors;
-        total.cumulativeTextureBytes += ret_msize;
+        total.cumulativeTextureBytes += textureBytes;
         total.readMs += readMs;
         total.decodeMs += decodeMs;
         total.uploadMs += uploadMs;
         // Client-side reader/GLI payloads only; excludes driver and allocator overhead.
         const size_t decodedBytes = streaming ? decodedImage.size() : cpuDecoded ? texture.size() : 0;
-        const size_t peakBytes = encodedBytes + std::max(img_size, decodedBytes);
+        const size_t peakBytes = encodedBytes + std::max(imgSize, decodedBytes);
         total.maxClientBytes = std::max(total.maxClientBytes, peakBytes);
         if (readMs + decodeMs + uploadMs >= 50 || errors)
             Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
@@ -684,8 +712,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
                 total.maxClientBytes, static_cast<unsigned long long>(total.cumulativeTextureBytes), total.errors,
                 static_cast<unsigned long long>(total.bandUploadCalls));
     }
-
-
-    return pTexture;
+    return {pTexture, target, tex_extent.x, tex_extent.y, textureBytes, false};
 }
+} // namespace
 } // namespace xray::render::RENDER_NAMESPACE
