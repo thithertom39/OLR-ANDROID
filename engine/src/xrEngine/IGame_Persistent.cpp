@@ -420,17 +420,29 @@ void IGame_Persistent::Prefetch()
 
     Log("Loading objects...");
     ObjectPool.prefetch();
+#if defined(XR_PLATFORM_ANDROID)
+    const auto memoryAfterObjects = Memory.mem_usage();
+#endif
 
     Log("Loading models...");
     GEnv.Render->models_Prefetch();
+#if defined(XR_PLATFORM_ANDROID)
+    const auto memoryAfterModels = Memory.mem_usage();
+#endif
 
     Log("Loading textures...");
     GEnv.Render->ResourcesDeferredUpload();
 
-    const auto memoryAfter = Memory.mem_usage() - memoryBefore;
+    const auto memoryAfter = Memory.mem_usage();
 
     Msg("* [prefetch] time:   %d ms", timer.GetElapsed_ms());
-    Msg("* [prefetch] memory: %d Kb", memoryAfter / 1024);
+#if defined(XR_PLATFORM_ANDROID)
+    // Linux getrusage returns the process RSS high-water mark in KiB.
+    Msg("* [prefetch] peak_rss_kib: before=%zu after_objects=%zu after_models=%zu after_textures=%zu",
+        memoryBefore, memoryAfterObjects, memoryAfterModels, memoryAfter);
+#else
+    Msg("* [prefetch] memory: %zu Kb", (memoryAfter - memoryBefore) / 1024);
+#endif
 }
 #endif
 
@@ -461,7 +473,11 @@ void IGame_Persistent::LoadEnd()
     if (0 == ll_dwReference)
     {
         Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
+#if defined(XR_PLATFORM_ANDROID)
+        Msg("* phase peak_rss_kib: %zu", Memory.mem_usage());
+#else
         Msg("* phase cmem: %d K", Memory.mem_usage() / 1024);
+#endif
         Console->Execute("stat_memory");
         loaded = true;
     }
@@ -528,7 +544,11 @@ void IGame_Persistent::LoadStage(bool draw /*= true*/)
     if (!load_screen_renderer.IsActive())
     {
         Msg("* phase time: %d ms", phase_timer.GetElapsed_ms());
+#if defined(XR_PLATFORM_ANDROID)
+        Msg("* phase peak_rss_kib: %zu", Memory.mem_usage());
+#else
         Msg("* phase cmem: %d K", Memory.mem_usage() / 1024);
+#endif
         phase_timer.Start();
     }
 

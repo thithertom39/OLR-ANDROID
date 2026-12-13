@@ -382,10 +382,10 @@ void CResourceManager::DeferredUpload()
         u64 baseBytes = 0, lightmapBytes = 0;
         u32 baseCount = 0, lightmapCount = 0;
         _GetMemoryUsage(baseBytes, baseCount, lightmapBytes, lightmapCount);
-        Msg("* [gles_texture_audit] deferred_upload %s: registered=%u payload_bytes=%llu elapsed_ms=%llu",
+        Msg("* [gles_texture_audit] deferred_upload %s: registered=%u payload_bytes=%llu elapsed_ms=%llu peak_rss_kib=%zu",
             stage, baseCount + lightmapCount,
             static_cast<unsigned long long>(baseBytes + lightmapBytes),
-            static_cast<unsigned long long>(durationMs));
+            static_cast<unsigned long long>(durationMs), Memory.mem_usage());
     };
     if (audit)
     {
