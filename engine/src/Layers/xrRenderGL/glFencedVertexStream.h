@@ -41,6 +41,21 @@ class Arena
     unsigned next = 0;
     bool fenceFailed = false;
 
+    void DisableMappedSlots(const char* operation)
+    {
+        fenceFailed = true;
+        Msg("! [gles_fenced_vertex_stream] %s failed, using ordered uploads", operation);
+        // The first fallback upload can run the startup GL error check.
+        // Report pending errors here before that check attributes them to the upload.
+        for (unsigned i = 0; i < 8; ++i)
+        {
+            const GLenum error = glGetError();
+            if (error == GL_NO_ERROR)
+                break;
+            Msg("! [gles_fenced_vertex_stream] pending GL error=0x%x after %s", error, operation);
+        }
+    }
+
     static bool Supported()
     {
         if (!glGetStringi || !glMapBufferRange || !glFenceSync || !glClientWaitSync || !glDeleteSync)
@@ -121,7 +136,8 @@ public:
         {
             auto& fence = fences[active - 1];
             fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-            fenceFailed |= fence == nullptr;
+            if (!fence)
+                DisableMappedSlots("glFenceSync");
         }
         active = 0;
         if (!fenceFailed)
@@ -135,7 +151,7 @@ public:
                     const auto status = glClientWaitSync(fence, 0, 0);
                     if (status == GL_WAIT_FAILED)
                     {
-                        fenceFailed = true;
+                        DisableMappedSlots("glClientWaitSync");
                         break;
                     }
                     if (status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED)
