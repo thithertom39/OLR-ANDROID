@@ -194,35 +194,29 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     xr_strcpy(fname, fRName);
     fix_texture_name(fname);
     constexpr pcstr folders[] = { "$level$", "$game_saves$", "$game_textures$" };
+    const bool isBump = strstr(fname, "_bump") != nullptr;
+    const pcstr replacement = isBump ?
+        (strstr(fname, "_bump#") ? "ed\\ed_dummy_bump#" : "ed\\ed_dummy_bump") :
+        "ed\\ed_not_existing_texture";
     size_t folderIndex = 0;
     bool isKtxOverride = false;
     string_path fn;
 
-    // FS.exist writes the resolved path to fn.
-    if (!FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
+    for (; folderIndex < std::size(folders); ++folderIndex)
     {
-        Msg("! Fallback to default bump map: %s", fname);
-        if (strstr(fname, "_bump#"))
-            R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump#", ".dds"), return 0);
-        else
-            R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump", ".dds"), return 0);
+        // FS.exist resolves the file path. Within each folder prefer KTX, then DDS.
+        isKtxOverride = FS.exist(fn, folders[folderIndex], fname, ".ktx");
+        if (isKtxOverride || FS.exist(fn, folders[folderIndex], fname, ".dds"))
+            break;
     }
-    else
-    {
-        for (; folderIndex < std::size(folders); ++folderIndex)
-        {
-            // Prefer a KTX override within each folder, then the original DDS.
-            isKtxOverride = FS.exist(fn, folders[folderIndex], fname, ".ktx");
-            if (isKtxOverride || FS.exist(fn, folders[folderIndex], fname, ".dds"))
-                break;
-        }
 
-        if (folderIndex == std::size(folders))
-        {
-            Msg("! Can't find texture '%s'", fname);
-            if (!FS.exist(fn, "$game_textures$", "ed\\ed_not_existing_texture", ".dds"))
-                return 0;
-        }
+    if (folderIndex == std::size(folders))
+    {
+        Msg("! Can't find texture '%s'", fname);
+        if (!FS.exist(fn, "$game_textures$", replacement, ".dds"))
+            return 0;
+        if (isBump)
+            Msg("! Fallback to default bump map: %s", fname);
     }
 
     const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
@@ -288,11 +282,11 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
                 break;
         }
     }
-    // The standard missing-texture image is 2D and cannot fill a cube or volume sampler.
+    // Replacement images can only fill a 2D sampler.
     if (!uploaded.id && !uploaded.outOfMemory && (!expectedTarget || expectedTarget == GL_TEXTURE_2D))
     {
         string_path placeholder;
-        if (FS.exist(placeholder, "$game_textures$", "ed\\ed_not_existing_texture", ".dds") &&
+        if (FS.exist(placeholder, "$game_textures$", replacement, ".dds") &&
             xr_stricmp(fn, placeholder) != 0)
         {
             uploaded = loadTexture(placeholder, false);
