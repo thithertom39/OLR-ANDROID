@@ -62,6 +62,7 @@ using namespace xray;
 #include <dlfcn.h>
 #include <android/log.h>
 #include <sys/ucontext.h>
+#include <sys/stat.h>
 #include <dirent.h>
 #include <stdlib.h>
 #include <errno.h>
@@ -648,7 +649,19 @@ void install()
     if (getcwd(cwd, sizeof(cwd)) != nullptr)
     {
         snprintf(g_ftf_path, sizeof(g_ftf_path), "%s/frame_trace.log", cwd);
-        g_ftf = fopen(g_ftf_path, "w");
+        struct stat existing{};
+        const int statResult = stat(g_ftf_path, &existing);
+        bool canOpen = statResult == 0 || errno == ENOENT;
+        if (statResult == 0 && existing.st_size > 0)
+        {
+            char backup[sizeof(g_ftf_path) + 4];
+            snprintf(backup, sizeof(backup), "%s.bkp", g_ftf_path);
+            canOpen = rename(g_ftf_path, backup) == 0;
+        }
+        if (canOpen)
+            g_ftf = fopen(g_ftf_path, "w");
+        else
+            Msg("[ft] Could not preserve the previous frame trace at '%s': %s", g_ftf_path, strerror(errno));
     }
 
     struct sigaction sa;
@@ -671,7 +684,8 @@ void install()
         g_installed.store(false, std::memory_order_release);
         return;
     }
-    alog("[ft] watchdog installed on tid %u", (unsigned)gettid());
+    alog("[ft] watchdog installed pid=%d tid=%u started_unix=%lld", static_cast<int>(getpid()),
+        (unsigned)gettid(), static_cast<long long>(time(nullptr)));
     alog("[ft] frame trace log file: %s (%s)", g_ftf_path[0] ? g_ftf_path : "<unavailable>",
         g_ftf ? "opened" : "FAILED to open");
     Msg("[ft] frame trace log: %s", g_ftf_path[0] ? g_ftf_path : "<unavailable>");
