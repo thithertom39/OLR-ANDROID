@@ -93,12 +93,14 @@ void fast_dxt_level(FastDxtKind kind, const u8* src, u8* dst, u32 w, u32 h, size
     }
 }
 
-void fast_dxt_image(FastDxtKind kind, const gli::texture& src, size_t face, size_t level, u8* dst)
+void fast_dxt_rows(FastDxtKind kind, const gli::texture& src, size_t face, size_t level, u32 firstRow, u32 rows, u8* dst)
 {
     const u32 w = u32(src.extent(level).x);
-    const u32 h = u32(src.extent(level).y);
-    fast_dxt_level(kind, static_cast<const u8*>(src.data(0, face, level)), dst, w, h,
-        (size_t(w) + 3) / 4, kind == FastDxtKind::BC1 ? 8 : 16, size_t(w) * 4);
+    const size_t blocksPerRow = (size_t(w) + 3) / 4;
+    const size_t blockBytes = kind == FastDxtKind::BC1 ? 8 : 16;
+    const auto* blocks = static_cast<const u8*>(src.data(0, face, level));
+    const size_t offset = (firstRow / 4) * blocksPerRow * blockBytes;
+    fast_dxt_level(kind, blocks + offset, dst, w, rows, blocksPerRow, blockBytes, size_t(w) * 4);
 }
 
 gli::texture fast_dxt_decode(const gli::texture& src)
@@ -123,7 +125,7 @@ gli::texture fast_dxt_decode(const gli::texture& src)
     {
         for (gli::texture::size_type level = 0; level < dst.levels(); ++level)
         {
-            fast_dxt_image(kind, src, face, level, static_cast<u8*>(dst.data(0, face, level)));
+            fast_dxt_rows(kind, src, face, level, 0, u32(src.extent(level).y), static_cast<u8*>(dst.data(0, face, level)));
         }
     }
     return dst;
@@ -283,6 +285,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
+    bool requestBandedUpload = false;
     FastDxtKind streamDecode = FastDxtKind::None;
 
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
@@ -305,7 +308,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
             bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr;
 #ifdef XR_PLATFORM_ANDROID
             // Reuse one decoded image for a cubemap or a 2D mip chain.
-            streamDxt |= texture.target() == gli::TARGET_CUBE ||
+            requestBandedUpload = strstr(Core.Params, "-gles_dxt_band_upload") != nullptr;
+            streamDxt |= requestBandedUpload || texture.target() == gli::TARGET_CUBE ||
                 (texture.target() == gli::TARGET_2D && texture.levels() > 1);
 #endif
             if (streamDxt && !strstr(Core.Params, "-gles_texture_full_dxt_decode") &&
@@ -455,12 +459,23 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
 
     // GLI stores narrow uncompressed rows without the default four-byte padding.
     const ScopedTextureUnpackAlignment unpackAlignment(!compressedUpload && gli::block_size(uploadFormat) % 4 != 0);
-    // Client uploads consume the input before returning, so one image buffer
-    // is enough for every face and mip. GPU storage and the upload order are unchanged.
+    // Client uploads consume the input before returning, so the scratch buffer can be reused.
+    constexpr size_t bandBufferLimit = 4 * 1024 * 1024;
+    const size_t largestImageBytes = streaming ? size_t(tex_extent.x) * size_t(tex_extent.y) * 4 : 0;
+    const bool fitsBlockRow = size_t(tex_extent.x) <= bandBufferLimit / (4 * 4);
+    bool bandedUpload = requestBandedUpload && streaming && use_storage && fitsBlockRow && largestImageBytes > bandBufferLimit;
     xr_vector<u8> decodedImage;
     if (streaming)
-        decodedImage.resize(size_t(tex_extent.x) * size_t(tex_extent.y) * 4);
+        decodedImage.resize(bandedUpload ? bandBufferLimit : largestImageBytes);
     double streamedDecodeMs = 0;
+    unsigned bandUploadCalls = 0;
+    const auto decodeRows = [&](size_t face, size_t level, u32 firstRow, u32 rows) {
+        loadTrace.mark(ft::TextureLoadPhase::Decode, static_cast<int>(face), static_cast<int>(level));
+        const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+        fast_dxt_rows(streamDecode, texture, face, level, firstRow, rows, decodedImage.data());
+        if (audit)
+            streamedDecodeMs += std::chrono::duration<double, std::milli>(LoadClock::now() - decodeBegin).count();
+    };
     for (size_t layer = 0; layer < texture.layers(); ++layer)
     {
         for (size_t face = 0; face < texture.faces(); ++face)
@@ -471,15 +486,38 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
                 GLenum sub_target = gli::is_target_cube(texture.target())
                          ? static_cast<GLenum>(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face)
                          : target;
+                const auto largestBandRows = bandedUpload ?
+                    static_cast<GLsizei>((bandBufferLimit / (size_t(tex_level_extent.x) * 4)) & ~size_t(3)) : 0;
+                if (bandedUpload && tex_level_extent.y > largestBandRows)
+                {
+                    GLenum error = GL_NO_ERROR;
+                    for (GLsizei y = 0; y < tex_level_extent.y; y += largestBandRows)
+                    {
+                        // Except for the final rows, each band starts and ends on a BC block boundary.
+                        const auto rows = std::min(largestBandRows, tex_level_extent.y - y);
+                        decodeRows(face, level, y, rows);
+                        loadTrace.mark(ft::TextureLoadPhase::Upload, static_cast<int>(face), static_cast<int>(level));
+                        glTexSubImage2D(sub_target, static_cast<GLint>(level), 0, y, tex_level_extent.x, rows,
+                            format.External, format.Type, decodedImage.data());
+                        ++bandUploadCalls;
+                        error = glGetError();
+                        if (error != GL_NO_ERROR)
+                            break;
+                    }
+                    if (error == GL_NO_ERROR)
+                        continue; // Each band belongs to the already allocated mip level.
+                    if (error == GL_OUT_OF_MEMORY)
+                        return textureOutOfMemory("banded texture upload", static_cast<int>(face), static_cast<int>(level));
+                    ++errors;
+                    Msg("! OpenGL: 0x%x during banded upload for '%s' (face=%zu, mip=%zu), retrying the entire mip",
+                        error, fn, face, level);
+                    bandedUpload = false;
+                    decodedImage.resize(largestImageBytes);
+                }
                 const void* data = texture.data(layer, face, level);
                 if (streaming)
                 {
-                    loadTrace.mark(ft::TextureLoadPhase::Decode, static_cast<int>(face), static_cast<int>(level));
-                    const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
-                    fast_dxt_image(streamDecode, texture, face, level, decodedImage.data());
-                    if (audit)
-                        streamedDecodeMs += std::chrono::duration<double, std::milli>(
-                            LoadClock::now() - decodeBegin).count();
+                    decodeRows(face, level, 0, tex_level_extent.y);
                     data = decodedImage.data();
                 }
                 loadTrace.mark(ft::TextureLoadPhase::Upload, static_cast<int>(face), static_cast<int>(level));
@@ -611,7 +649,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         {
             u32 count = 0, decoded = 0, streamed = 0, errors = 0;
             size_t maxClientBytes = 0;
-            u64 cumulativeTextureBytes = 0;
+            u64 cumulativeTextureBytes = 0, bandUploadCalls = 0;
             double readMs = 0, decodeMs = 0, uploadMs = 0;
         };
         static thread_local TextureTotals total;
@@ -624,6 +662,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         ++total.count;
         total.decoded += cpuDecoded;
         total.streamed += streaming;
+        total.bandUploadCalls += bandUploadCalls;
         total.errors += errors;
         total.cumulativeTextureBytes += ret_msize;
         total.readMs += readMs;
@@ -636,11 +675,14 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         if (readMs + decodeMs + uploadMs >= 50 || errors)
             Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
                 fn, readMs, decodeMs, uploadMs, peakBytes, errors);
+        if (bandUploadCalls)
+            Msg("* [gles_texture_audit] band upload %s calls=%u scratch_bytes=%zu", fn, bandUploadCalls, decodedImage.size());
         if (total.count == 1 || total.count % 128 == 0)
             Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u streamed=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
-                "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u",
+                "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u band_upload_calls=%llu",
                 total.count, total.decoded, total.streamed, total.readMs, total.decodeMs, total.uploadMs,
-                total.maxClientBytes, static_cast<unsigned long long>(total.cumulativeTextureBytes), total.errors);
+                total.maxClientBytes, static_cast<unsigned long long>(total.cumulativeTextureBytes), total.errors,
+                static_cast<unsigned long long>(total.bandUploadCalls));
     }
 
 
