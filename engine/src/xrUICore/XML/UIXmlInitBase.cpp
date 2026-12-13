@@ -136,6 +136,12 @@ bool CUIXmlInitBase::InitOptionsItem(const CUIXml& xml_doc, pcstr path, int inde
 
             pWnd->SetSystemDepends(d);
         }
+#ifdef XR_PLATFORM_ANDROID
+        else if (entry && xr_strcmp(entry, "vid_mode") == 0 && strstr(Core.Params, "-olr"))
+        {
+            pWnd->SetSystemDepends(CUIOptionsItem::sdVidRestart);
+        }
+#endif
         return true;
     }
 

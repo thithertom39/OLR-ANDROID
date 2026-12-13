@@ -16,6 +16,9 @@ xr_vector<xr_token> VidQualityToken;
 
 extern xr_vector<xr_token> vid_monitor_token;
 extern xr_map<u32, xr_vector<xr_token>> vid_mode_token;
+#ifdef XR_PLATFORM_ANDROID
+void AddAndroidRenderResolution(u32 monitorID, u32 width, u32 height);
+#endif
 
 const xr_token vid_bpp_token[] = {{"16", 16}, {"32", 32}, {0, 0}};
 
@@ -393,6 +396,10 @@ public:
         {
             psDeviceMode.Width = w;
             psDeviceMode.Height = h;
+#ifdef XR_PLATFORM_ANDROID
+            if (strstr(Core.Params, "-olr"))
+                AddAndroidRenderResolution(psDeviceMode.Monitor, w, h);
+#endif
 
             if (cnt == 3)
             {
@@ -413,8 +420,23 @@ public:
 
     void GetStatus(TStatus& S) override
     {
+#ifdef XR_PLATFORM_ANDROID
+        if (strstr(Core.Params, "-olr"))
+        {
+            xr_sprintf(S, "%ux%u", psDeviceMode.Width, psDeviceMode.Height);
+            return;
+        }
+#endif
         xr_sprintf(S, "%ux%u (%uHz)", psDeviceMode.Width, psDeviceMode.Height, psDeviceMode.RefreshRate);
     }
+
+#ifdef XR_PLATFORM_ANDROID
+    void Save(IWriter* file) override
+    {
+        // Keep the config format while the options list displays only render sizes.
+        file->w_printf("%s %ux%u (%uHz)\r\n", cName, psDeviceMode.Width, psDeviceMode.Height, psDeviceMode.RefreshRate);
+    }
+#endif
 
     void Info(TInfo& I) override
     {
@@ -424,11 +446,11 @@ public:
     void fill_tips(vecTips& tips, u32 /*mode*/) override
     {
         TStatus buf;
-        xr_sprintf(buf, "%ux%u (%dHz) (current)", psDeviceMode.Width, psDeviceMode.Height, psDeviceMode.RefreshRate);
-        tips.push_back(buf);
+        GetStatus(buf);
+        tips.push_back(xr_string(buf) + " (current)");
 
         const xr_token* tok = GetToken();
-        while (tok->name)
+        while (tok && tok->name)
         {
             tips.push_back(tok->name);
             tok++;

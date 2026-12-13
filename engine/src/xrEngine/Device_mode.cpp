@@ -31,8 +31,58 @@ void FitWindowedResolutionToDisplay(u32& width, u32& height, const u32 monitor, 
 }
 } // namespace
 
+#ifdef XR_PLATFORM_ANDROID
+void AddAndroidRenderResolution(u32 monitorID, u32 width, u32 height)
+{
+    auto& modes = vid_mode_token[monitorID];
+    if (modes.empty())
+        modes.emplace_back(nullptr, -1);
+    if (width < 2 || height < 2)
+        return;
+
+    string32 name;
+    xr_sprintf(name, "%ux%u", width, height);
+    const auto sentinel = modes.end() - 1;
+    if (std::any_of(modes.begin(), sentinel, [&name](const xr_token& mode) { return xr_strcmp(mode.name, name) == 0; }))
+        return;
+
+    const int id = static_cast<int>(modes.size() - 1);
+    modes.insert(sentinel, xr_token{xr_strdup(name), id});
+}
+
+static void FillAndroidRenderResolutions(int monitorID)
+{
+    SDL_DisplayMode display{};
+    if (SDL_GetCurrentDisplayMode(monitorID, &display) == 0 && display.w > 0 && display.h > 0)
+    {
+        const u32 width = std::max(display.w, display.h);
+        const u32 height = std::min(display.w, display.h);
+        AddAndroidRenderResolution(monitorID, width, height);
+        for (const u32 renderHeight : {1080u, 720u, 540u})
+        {
+            const u32 renderWidth = static_cast<u32>((u64(width) * renderHeight + height / 2) / height);
+            AddAndroidRenderResolution(monitorID, renderWidth, renderHeight);
+        }
+    }
+
+    constexpr std::pair<u32, u32> fixedModes[] = {{1920, 1080}, {1280, 720}, {960, 540}, {800, 600}, {640, 480}};
+    for (const auto& [width, height] : fixedModes)
+        AddAndroidRenderResolution(monitorID, width, height);
+
+    if (static_cast<u32>(monitorID) == psDeviceMode.Monitor)
+        AddAndroidRenderResolution(monitorID, psDeviceMode.Width, psDeviceMode.Height);
+}
+#endif
+
 void FillResolutionsForMonitor(const int monitorID)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (strstr(Core.Params, "-olr"))
+    {
+        FillAndroidRenderResolutions(monitorID);
+        return;
+    }
+#endif
     const int modeCount = SDL_GetNumDisplayModes(monitorID);
     R_ASSERT3(modeCount > 0, "Failed to find display modes", SDL_GetError());
 
@@ -339,6 +389,11 @@ void CRenderDevice::SelectResolution([[maybe_unused]] const bool windowed)
         }
     }
 
+#endif
+
+#ifdef XR_PLATFORM_ANDROID
+    if (strstr(Core.Params, "-olr"))
+        AddAndroidRenderResolution(psDeviceMode.Monitor, psDeviceMode.Width, psDeviceMode.Height);
 #endif
 
     // psDeviceMode.* stays the *requested* size; dwWidth/dwHeight are what the
