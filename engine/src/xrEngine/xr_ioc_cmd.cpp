@@ -447,7 +447,8 @@ public:
     {
         TStatus buf;
         GetStatus(buf);
-        tips.push_back(xr_string(buf) + " (current)");
+        xr_strcat(buf, " (current)");
+        tips.push_back(buf);
 
         const xr_token* tok = GetToken();
         while (tok && tok->name)
