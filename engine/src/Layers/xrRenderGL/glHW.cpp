@@ -590,6 +590,16 @@ void CHW::CreateDevice(SDL_Window* hWnd)
     // (GLSL 4.00+), so no extension query is needed there.
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
     ClipCullDistanceSupported = HasExtension("GL_EXT_clip_cull_distance");
+    GLint compressedFormatCount = 0;
+    glGetIntegerv(GL_NUM_COMPRESSED_TEXTURE_FORMATS, &compressedFormatCount);
+    m_compressedTextureFormats.resize(static_cast<size_t>(std::max(0, compressedFormatCount)));
+    if (!m_compressedTextureFormats.empty())
+        glGetIntegerv(GL_COMPRESSED_TEXTURE_FORMATS, m_compressedTextureFormats.data());
+    Msg("* [GLES] Compressed formats: %d (DXT1 RGB=%d RGBA=%d, DXT3=%d, DXT5=%d)",
+        compressedFormatCount, SupportsCompressedTexture(GL_COMPRESSED_RGB_S3TC_DXT1_EXT),
+        SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT),
+        SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT),
+        SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT));
 #else
     ClipCullDistanceSupported = true;
 #endif
@@ -652,6 +662,12 @@ void CHW::CreateDevice(SDL_Window* hWnd)
 #if defined(XRAY_GPU_PROFILE_DIAGNOSTICS) && XRAY_GPU_PROFILE_DIAGNOSTICS
     GLGpuProfiler::Initialize();
 #endif
+}
+
+bool CHW::SupportsCompressedTexture(GLenum format) const
+{
+    return std::find(m_compressedTextureFormats.begin(), m_compressedTextureFormats.end(),
+        static_cast<GLint>(format)) != m_compressedTextureFormats.end();
 }
 
 void CHW::DestroyDevice()

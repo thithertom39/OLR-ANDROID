@@ -6,6 +6,7 @@
 #include "glTextureBindings.h"
 
 #include <gli/gli.hpp>
+#include <chrono>
 
 #define BCDEC_IMPLEMENTATION
 #include "bcdec.h"
@@ -101,11 +102,13 @@ gli::texture fast_dxt_decode(const gli::texture& src)
 
     const size_t blockBytes = (kind == FastDxtKind::BC1) ? 8 : 16;
     const gli::texture2d::extent_type baseExtent((gli::texture::size_type)src.extent().x, (gli::texture::size_type)src.extent().y);
+    const gli::format decodedFormat = gli::is_srgb(src.format()) ?
+        gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8;
     gli::texture dst;
     if (src.target() == gli::TARGET_2D)
-        dst = gli::texture2d(gli::FORMAT_RGBA8_UNORM_PACK8, baseExtent, src.levels(), src.swizzles());
+        dst = gli::texture2d(decodedFormat, baseExtent, src.levels(), src.swizzles());
     else
-        dst = gli::texture_cube(gli::FORMAT_RGBA8_UNORM_PACK8, baseExtent, src.levels(), src.swizzles());
+        dst = gli::texture_cube(decodedFormat, baseExtent, src.levels(), src.swizzles());
 
     for (gli::texture::size_type face = 0; face < dst.faces(); ++face)
     {
@@ -221,6 +224,10 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         }
     }
 
+    using LoadClock = std::chrono::steady_clock;
+    static const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
+    const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+
     // Load and get header
     IReader* S = FS.r_open(fn);
     R_ASSERT2_CURE(S, fn, { return 0; });
@@ -229,46 +236,21 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
     Msg("* Loaded: %s[%d]b", fn, img_size);
 #endif // DEBUG
     gli::texture texture = gli::load((char*)S->pointer(), img_size);
+    FS.r_close(S); // GLI owns the copied DDS/KTX data from this point on.
     R_ASSERT2(!texture.empty(), fn);
+    const size_t encodedBytes = audit ? texture.size() : 0;
+    const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
+    bool cpuDecoded = false;
 
     u32 mip_cnt = u32(-1); // XXX: write to it when reading with GLI!
 
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
-    static bool s_has_s3tc = false;
-    static bool s_s3tc_checked = false;
-    if (!s_s3tc_checked)
-    {
-        s_s3tc_checked = true;
-        GLint num_extensions = 0;
-        glGetIntegerv(GL_NUM_EXTENSIONS, &num_extensions);
-        if (num_extensions > 0 && glGetStringi != nullptr)
-        {
-            for (GLint i = 0; i < num_extensions; ++i)
-            {
-                const char* ext = (const char*)glGetStringi(GL_EXTENSIONS, i);
-                if (ext && (strstr(ext, "texture_compression_s3tc") || strstr(ext, "texture_compression_dxt")))
-                {
-                    s_has_s3tc = true;
-                    break;
-                }
-            }
-        }
-        else
-        {
-            const char* extensions = (const char*)glGetString(GL_EXTENSIONS);
-            if (extensions)
-            {
-                s_has_s3tc = (strstr(extensions, "GL_EXT_texture_compression_s3tc") != nullptr) ||
-                             (strstr(extensions, "GL_NV_texture_compression_s3tc") != nullptr);
-            }
-        }
-        Msg("* OpenGL: S3TC/DXT texture compression supported: %s", s_has_s3tc ? "yes" : "no");
-    }
-
-    // TEMP DIAG: "-forcecpudxt" forces the software decode path to tell HW
-    // upload issues apart from data issues (remove after diagnosis).
-    static const bool s_force_cpu = (strstr(Core.Params, "-forcecpudxt") != nullptr);
-    if ((s_force_cpu || !s_has_s3tc) && gli::is_compressed(texture.format()) && gli::has_decoder(texture.format()))
+    gli::gl GL(gli::gl::PROFILE_ES30);
+    const gli::format sourceFormat = texture.format();
+    const bool forceDxtDecode = strstr(Core.Params, "-forcecpudxt") != nullptr &&
+        gli::is_s3tc_compressed(sourceFormat);
+    if (gli::has_decoder(sourceFormat) && gli::is_compressed(sourceFormat) &&
+        (forceDxtDecode || !HW.SupportsCompressedTexture(GL.translate(sourceFormat, texture.swizzles()).Internal)))
     {
 #ifdef DEBUG
         Msg("* OpenGL: Decompressing texture '%s' on CPU -> RGBA8", fn);
@@ -281,10 +263,12 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         if (!fast.empty())
         {
             texture = fast;
+            cpuDecoded = true;
         }
         else
         {
-            gli::format target_format = gli::FORMAT_RGBA8_UNORM_PACK8;
+            const gli::format target_format = gli::is_srgb(sourceFormat) ?
+                gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8;
             switch (texture.target())
             {
             case gli::TARGET_2D:
@@ -305,12 +289,9 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
             default:
                 break;
             }
+            cpuDecoded = texture.format() != sourceFormat;
         }
     }
-#endif
-
-#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
-    gli::gl GL(gli::gl::PROFILE_ES30);
 #else
     gli::gl GL(gli::gl::PROFILE_GL33);
 #endif
@@ -318,6 +299,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
     gli::gl::format const format = GL.translate(texture.format(), texture.swizzles());
     GLenum target = GL.translate(texture.target());
 
+    const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+    unsigned errors = 0;
     glGenTextures(1, &pTexture);
     GLTextureBindings::Bind(target, pTexture);
 
@@ -355,6 +338,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         err = glGetError();
         if (err != GL_NO_ERROR)
         {
+            ++errors;
             use_storage = false;
             while (glGetError() != GL_NO_ERROR); // clear errors
         }
@@ -366,6 +350,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         err = glGetError();
         if (err != GL_NO_ERROR)
         {
+            ++errors;
             use_storage = false;
             while (glGetError() != GL_NO_ERROR); // clear errors
         }
@@ -410,6 +395,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                         err = glGetError();
                         if (err != GL_NO_ERROR)
                         {
+                            ++errors;
                             Msg("! OpenGL: 0x%x: Invalid 2D compressed texture: '%s'", err, fn);
                         }
                     }
@@ -432,6 +418,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                         err = glGetError();
                         if (err != GL_NO_ERROR)
                         {
+                            ++errors;
                             Msg("! OpenGL: 0x%x: Invalid 2D texture: '%s'", err, fn);
                         }
 
@@ -460,6 +447,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                         err = glGetError();
                         if (err != GL_NO_ERROR)
                         {
+                            ++errors;
                             Msg("! OpenGL: 0x%x: Invalid compressed 3D texture: '%s'", err, fn);
                         }
                     }
@@ -482,6 +470,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                         err = glGetError();
                         if (err != GL_NO_ERROR)
                         {
+                            ++errors;
                             Msg("! OpenGL: 0x%x: Invalid 3D texture: '%s'", err, fn);
                         }
                     }
@@ -495,7 +484,39 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         }
     }
 
-    FS.r_close(S);
+    if (audit)
+    {
+        struct TextureTotals
+        {
+            u32 count = 0, decoded = 0, errors = 0;
+            size_t maxClientBytes = 0;
+            double readMs = 0, decodeMs = 0, uploadMs = 0;
+        };
+        static thread_local TextureTotals total;
+        const auto ms = [](auto begin, auto end) {
+            return std::chrono::duration<double, std::milli>(end - begin).count();
+        };
+        const double readMs = ms(readBegin, readEnd);
+        const double decodeMs = cpuDecoded ? ms(readEnd, uploadBegin) : 0;
+        const double uploadMs = ms(uploadBegin, LoadClock::now());
+        ++total.count;
+        total.decoded += cpuDecoded;
+        total.errors += errors;
+        total.readMs += readMs;
+        total.decodeMs += decodeMs;
+        total.uploadMs += uploadMs;
+        // Client-side reader/GLI payloads only; excludes driver and allocator overhead.
+        const size_t peakBytes = encodedBytes + std::max(img_size, cpuDecoded ? texture.size() : 0);
+        total.maxClientBytes = std::max(total.maxClientBytes, peakBytes);
+        if (readMs + decodeMs + uploadMs >= 50 || errors)
+            Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
+                fn, readMs, decodeMs, uploadMs, peakBytes, errors);
+        if (total.count == 1 || total.count % 128 == 0)
+            Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
+                "peak_client_bytes=%zu gl_errors=%u",
+                total.count, total.decoded, total.readMs, total.decodeMs, total.uploadMs,
+                total.maxClientBytes, total.errors);
+    }
 
     xr_strlwr(fn);
     ret_desc = target;

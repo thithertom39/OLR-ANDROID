@@ -28,6 +28,7 @@ public:
 
     // Queries the active context for a named GL extension.
     static bool HasExtension(cpcstr name);
+    bool SupportsCompressedTexture(GLenum format) const;
 
 public:
     void BeginScene();
@@ -41,6 +42,7 @@ public:
 private:
     void UpdateViews();
     bool ThisInstanceIsGlobal() const;
+    xr_vector<GLint> m_compressedTextureFormats;
 
 public:
     void BeginPixEvent(pcstr name) const;
