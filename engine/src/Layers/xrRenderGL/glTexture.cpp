@@ -4,6 +4,7 @@
 
 #include "stdafx.h"
 #include "glTextureBindings.h"
+#include "xrEngine/frame_trace.h"
 
 #include <gli/gli.hpp>
 #include <chrono>
@@ -191,6 +192,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     using LoadClock = std::chrono::steady_clock;
     static const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
     const auto readBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+    ft::TextureLoadScope loadTrace(audit, fn);
 
     // Load and get header
     IReader* S = FS.r_open(fn);
@@ -215,6 +217,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
     if (gli::has_decoder(sourceFormat) && gli::is_compressed(sourceFormat) &&
         (forceDxtDecode || !HW.SupportsCompressedTexture(GL.translate(sourceFormat, texture.swizzles()).Internal)))
     {
+        loadTrace.mark(ft::TextureLoadPhase::Decode);
 #ifdef DEBUG
         Msg("* OpenGL: Decompressing texture '%s' on CPU -> RGBA8", fn);
 #endif
@@ -286,6 +289,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
 
     const auto uploadBegin = audit ? LoadClock::now() : LoadClock::time_point{};
     unsigned errors = 0;
+    loadTrace.mark(ft::TextureLoadPhase::Allocate);
     glGenTextures(1, &pTexture);
     GLTextureBindings::Bind(target, pTexture);
 
@@ -361,6 +365,18 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                 GLenum sub_target = gli::is_target_cube(texture.target())
                          ? static_cast<GLenum>(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face)
                          : target;
+                const void* data = texture.data(layer, face, level);
+                if (streaming)
+                {
+                    loadTrace.mark(ft::TextureLoadPhase::Decode, static_cast<int>(face), static_cast<int>(level));
+                    const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
+                    fast_dxt_image(streamDecode, texture, face, level, decodedImage.data());
+                    if (audit)
+                        streamedDecodeMs += std::chrono::duration<double, std::milli>(
+                            LoadClock::now() - decodeBegin).count();
+                    data = decodedImage.data();
+                }
+                loadTrace.mark(ft::TextureLoadPhase::Upload, static_cast<int>(face), static_cast<int>(level));
 
                 switch (texture.target())
                 {
@@ -374,14 +390,14 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                             glCompressedTexSubImage2D(sub_target, static_cast<GLint>(level),
                                         0, 0, tex_level_extent.x, tex_level_extent.y,
                                         format.Internal, static_cast<GLsizei>(texture.size(level)),
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         else
                         {
                             glCompressedTexImage2D(sub_target, static_cast<GLint>(level),
                                         format.Internal, tex_level_extent.x, tex_level_extent.y,
                                         0, static_cast<GLsizei>(texture.size(level)),
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         err = glGetError();
                         if (err != GL_NO_ERROR)
@@ -392,16 +408,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                     }
                     else
                     {
-                        const void* data = texture.data(layer, face, level);
-                        if (streaming)
-                        {
-                            const auto decodeBegin = audit ? LoadClock::now() : LoadClock::time_point{};
-                            fast_dxt_image(streamDecode, texture, face, level, decodedImage.data());
-                            if (audit)
-                                streamedDecodeMs += std::chrono::duration<double, std::milli>(
-                                    LoadClock::now() - decodeBegin).count();
-                            data = decodedImage.data();
-                        }
                         if (use_storage)
                         {
                             glTexSubImage2D(sub_target, static_cast<GLint>(level),
@@ -436,14 +442,14 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                             glCompressedTexSubImage3D(target, static_cast<GLint>(level),
                                         0, 0, 0, tex_level_extent.x, tex_level_extent.y, tex_level_extent.z,
                                         format.Internal, static_cast<GLsizei>(texture.size(level)),
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         else
                         {
                             glCompressedTexImage3D(target, static_cast<GLint>(level),
                                         format.Internal, tex_level_extent.x, tex_level_extent.y, tex_level_extent.z,
                                         0, static_cast<GLsizei>(texture.size(level)),
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         err = glGetError();
                         if (err != GL_NO_ERROR)
@@ -459,14 +465,14 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
                             glTexSubImage3D(target, static_cast<GLint>(level),
                                         0, 0, 0, tex_level_extent.x, tex_level_extent.y, tex_level_extent.z,
                                         format.External, format.Type,
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         else
                         {
                             glTexImage3D(target, static_cast<GLint>(level),
                                         format.Internal, tex_level_extent.x, tex_level_extent.y, tex_level_extent.z,
                                         0, format.External, format.Type,
-                                        texture.data(layer, face, level));
+                                        data);
                         }
                         err = glGetError();
                         if (err != GL_NO_ERROR)
@@ -484,6 +490,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
             }
         }
     }
+    loadTrace.finish();
 
     // The whole mip chain is uploaded. Report its logical payload, excluding
     // driver-specific allocation overhead and the temporary CPU decode buffer.

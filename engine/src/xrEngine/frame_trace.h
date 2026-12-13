@@ -35,3 +35,64 @@ void shutdown(); // SDL/frame thread, before engine resources are destroyed.
 #define FT_SHUTDOWN() ((void)0)
 
 #endif
+
+namespace ft
+{
+enum class TextureLoadPhase
+{
+    Read,
+    Decode,
+    Allocate,
+    Upload,
+};
+
+#if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
+
+ENGINE_API void texture_load_begin(const char* path);
+ENGINE_API void texture_load_mark(TextureLoadPhase phase, int face, int mip);
+ENGINE_API void texture_load_end();
+
+class TextureLoadScope
+{
+public:
+    TextureLoadScope(bool enabled, const char* path) : enabled(enabled)
+    {
+        if (enabled)
+            texture_load_begin(path);
+    }
+    ~TextureLoadScope() { finish(); }
+
+    TextureLoadScope(const TextureLoadScope&) = delete;
+    TextureLoadScope& operator=(const TextureLoadScope&) = delete;
+
+    void mark(TextureLoadPhase phase, int face = -1, int mip = -1) const
+    {
+        if (enabled)
+            texture_load_mark(phase, face, mip);
+    }
+
+    void finish()
+    {
+        if (enabled)
+        {
+            texture_load_end();
+            enabled = false;
+        }
+    }
+
+private:
+    bool enabled;
+};
+
+#else
+
+class TextureLoadScope
+{
+public:
+    TextureLoadScope(bool, const char*) {}
+    void mark(TextureLoadPhase, int = -1, int = -1) const {}
+    void finish() {}
+};
+
+#endif
+} // namespace ft

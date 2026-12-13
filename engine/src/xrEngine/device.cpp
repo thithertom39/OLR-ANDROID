@@ -54,6 +54,7 @@ using namespace xray;
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
@@ -486,6 +487,66 @@ void reset_mark(const char* tag)
     vlog("[ft] device reset | %s", tag);
 }
 
+struct TextureLoadSnapshot
+{
+    pid_t tid = 0;
+    TextureLoadPhase phase = TextureLoadPhase::Read;
+    int face = -1;
+    int mip = -1;
+    char path[384]{};
+};
+
+static std::mutex textureLoadMutex;
+static TextureLoadSnapshot activeTextureLoad;
+
+void texture_load_begin(const char* path)
+{
+    const std::lock_guard<std::mutex> lock(textureLoadMutex);
+    activeTextureLoad.tid = gettid();
+    activeTextureLoad.phase = TextureLoadPhase::Read;
+    activeTextureLoad.face = -1;
+    activeTextureLoad.mip = -1;
+    snprintf(activeTextureLoad.path, sizeof(activeTextureLoad.path), "%s", path);
+}
+
+void texture_load_mark(TextureLoadPhase phase, int face, int mip)
+{
+    const std::lock_guard<std::mutex> lock(textureLoadMutex);
+    if (activeTextureLoad.tid != gettid())
+        return;
+    activeTextureLoad.phase = phase;
+    activeTextureLoad.face = face;
+    activeTextureLoad.mip = mip;
+}
+
+void texture_load_end()
+{
+    const std::lock_guard<std::mutex> lock(textureLoadMutex);
+    if (activeTextureLoad.tid == gettid())
+        activeTextureLoad.tid = 0;
+}
+
+static void log_active_texture_load()
+{
+    TextureLoadSnapshot snapshot;
+    {
+        const std::unique_lock<std::mutex> lock(textureLoadMutex, std::try_to_lock);
+        if (!lock.owns_lock() || !activeTextureLoad.tid)
+            return;
+        snapshot = activeTextureLoad;
+    }
+    const char* phase = "?";
+    switch (snapshot.phase)
+    {
+    case TextureLoadPhase::Read:     phase = "read"; break;
+    case TextureLoadPhase::Decode:   phase = "decode"; break;
+    case TextureLoadPhase::Allocate: phase = "allocate"; break;
+    case TextureLoadPhase::Upload:   phase = "upload"; break;
+    }
+    alog("    active GLES texture: tid=%d phase=%s face=%d mip=%d path='%s'",
+        static_cast<int>(snapshot.tid), phase, snapshot.face, snapshot.mip, snapshot.path);
+}
+
 void* watchdog_main(void*)
 {
     pthread_setname_np(pthread_self(), "xr_watchdog");
@@ -529,6 +590,7 @@ void* watchdog_main(void*)
         if (lastHeavyDump == Clock::time_point{} || now - lastHeavyDump >= std::chrono::seconds(30))
         {
             lastHeavyDump = now;
+            log_active_texture_load();
             log_proc("FRAME THREAD", g_frame_tid);
             log_memory_fields("/proc/self/status", {"VmRSS:", "VmHWM:", "VmSwap:", "RssAnon:", "RssFile:", "RssShmem:"});
             log_memory_fields("/proc/meminfo", {"MemAvailable:", "SwapFree:"});
