@@ -178,7 +178,9 @@ void CTexture::Load()
 {
     flags.bLoaded = true;
     desc_cache = 0;
-    if (pSurface) return;
+    // A loaded sequence has no current surface until its first bind.
+    if (pSurface || !seqDATA.empty())
+        return;
 
     flags.bUser = false;
     flags.MemoryUsage = 0;
