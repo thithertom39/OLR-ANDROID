@@ -847,30 +847,31 @@ void CLocatorAPI::setup_fs_path(pcstr fs_name)
     else
     {
 #if defined(XR_PLATFORM_ANDROID)
-        pcstr customPathArg = strstr(Core.Params, "-game_path");
-        bool customFound = false;
+        pcstr customPathArg = strstr(Core.Params, "-game_path ");
         if (customPathArg)
         {
             string512 cpath;
-            if (sscanf(customPathArg, "-game_path \"%511[^\"]\"", cpath) == 1 ||
-                sscanf(customPathArg, "-game_path %511s", cpath) == 1)
-            {
-                string512 ltxPath;
-                xr_sprintf(ltxPath, "%s/fsgame.ltx", cpath);
-                if (access(ltxPath, F_OK) == 0 || access(cpath, F_OK) == 0)
-                {
-                    chdir(cpath);
-                    getcwd(full_current_directory, sizeof full_current_directory);
-                    customFound = true;
-                }
-            }
+            char closingQuote[2];
+            const pcstr path = customPathArg + sizeof("-game_path ") - 1;
+            const bool parsed = path[0] == '"'
+                ? sscanf(path, "\"%511[^\"]%1[\"]", cpath, closingQuote) == 2
+                : sscanf(path, "%511s", cpath) == 1;
+            CHECK_OR_EXIT(parsed, "Invalid Android -game_path value");
+            const int changeDirectory = chdir(cpath);
+            const int changeError = errno;
+            CHECK_OR_EXIT(changeDirectory == 0,
+                make_string("Cannot enter Android game directory '%s': %s", cpath, strerror(changeError)));
+            const char* currentDirectory = getcwd(full_current_directory, sizeof full_current_directory);
+            const int cwdError = errno;
+            CHECK_OR_EXIT(currentDirectory,
+                make_string("Cannot resolve Android game directory '%s': %s", cpath, strerror(cwdError)));
         }
-        if (!customFound && access("/sdcard/OpenXRay/fsgame.ltx", F_OK) == 0)
+        else if (access("/sdcard/OpenXRay/fsgame.ltx", F_OK) == 0)
         {
             chdir("/sdcard/OpenXRay");
             getcwd(full_current_directory, sizeof full_current_directory);
         }
-        else if (!customFound && access("/storage/emulated/0/OpenXRay/fsgame.ltx", F_OK) == 0)
+        else if (access("/storage/emulated/0/OpenXRay/fsgame.ltx", F_OK) == 0)
         {
             chdir("/storage/emulated/0/OpenXRay");
             getcwd(full_current_directory, sizeof full_current_directory);

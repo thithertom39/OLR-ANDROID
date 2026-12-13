@@ -4,6 +4,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.AtomicFile;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.Display;
@@ -22,6 +23,9 @@ import androidx.appcompat.app.AlertDialog;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.Arrays;
 
 public class OpenXRayActivity extends SDLActivity {
@@ -357,12 +361,13 @@ public class OpenXRayActivity extends SDLActivity {
         new Thread(() -> {
             try {
                 createGameDirectories();
-            } finally {
-                synchronized (mInitLock) {
-                    mGameDataReady = true;
-                }
-                runOnUiThread(this::completeGameInit);
+            } catch (IOException | SecurityException e) {
+                AppLog.e("FileSystem", "Could not prepare game data: " + e.getMessage(), e);
+                AppLog.flush();
+                runOnUiThread(() -> showGameDataError(e));
+                return;
             }
+            runOnUiThread(this::completeGameInit);
         }, "GameDataInitThread").start();
     }
 
@@ -371,8 +376,22 @@ public class OpenXRayActivity extends SDLActivity {
             return;
         }
         hideLoadingOverlay();
+        synchronized (mInitLock) {
+            mGameDataReady = true;
+        }
         AppLog.i("Activity", "Game data ready, starting engine.");
         SDLActivity.handleNativeState();
+    }
+
+    private void showGameDataError(Exception failure) {
+        if (isFinishing() || isDestroyed()) return;
+        hideLoadingOverlay();
+        new AlertDialog.Builder(this)
+                .setTitle("Could not prepare game data")
+                .setMessage(failure.getMessage())
+                .setPositiveButton("Back to launcher", (dialog, which) -> finish())
+                .setCancelable(false)
+                .show();
     }
 
     private void showLoadingOverlay() {
@@ -422,69 +441,38 @@ public class OpenXRayActivity extends SDLActivity {
         }
     }
 
-    private void createGameDirectories() {
-        try {
-            Intent intent = getIntent();
-            String path = (intent != null && intent.hasExtra("extra_game_path")) 
-                ? intent.getStringExtra("extra_game_path") 
-                : null;
-            File dir = (path != null && !path.trim().isEmpty())
-                ? new File(path.trim())
-                : new File(getExternalFilesDir(null), "olr");
-
-            AppLog.i("FileSystem", "Target game directory: " + dir.getAbsolutePath());
-            if (!dir.exists()) {
-                boolean created = dir.mkdirs();
-                AppLog.i("FileSystem", "Created target directory: " + created);
-            }
-            // Game mode selected in launcher: soc / cs / cop.
-            String gameMode = "soc";
-            try {
-                Intent modeIntent = getIntent();
-                if (modeIntent != null && modeIntent.hasExtra("extra_game_mode")) {
-                    String m = modeIntent.getStringExtra("extra_game_mode");
-                    if ("cs".equals(m) || "cop".equals(m) || "soc".equals(m)) {
-                        gameMode = m;
-                    }
-                }
-            } catch (Exception ignored) {}
-            AppLog.i("FileSystem", "Game mode for res overlay: " + gameMode);
-
-            // res/ is split per game: res/soc/* for Shadow of Chernobyl,
-            // res/cop/* for Call of Pripyat, res/cs/* for Clear Sky.
-            // Clear Sky used to share res/cop; it has its own folder now, so a
-            // fix made for one build stops leaking into the other.
-            String resBase = "cop";
-            if ("soc".equals(gameMode)) {
-                resBase = "olr";
-            } else if ("cs".equals(gameMode)) {
-                resBase = "cs";
-            }
-            AppLog.i("FileSystem", "Res source folder: " + resBase);
-
-            String[] gamedataAssets = null;
-            try {
-                gamedataAssets = getAssets().list(resBase + "/gamedata");
-            } catch (Exception e) {
-                AppLog.w("FileSystem", "Res folder missing in APK: " + resBase);
-            }
-            if (gamedataAssets != null && gamedataAssets.length > 0) {
-                AppLog.i("FileSystem", "Extracting assets to: " + new File(dir, "gamedata").getAbsolutePath());
-                extractAssetFolder(resBase + "/gamedata", new File(dir, "gamedata"));
-                // Engine fallback reads game_mode from openxray.ltx — keep it
-                // in sync with the selected mode (flags -soc/-cs/-cop win anyway).
-                // SoC keeps configs in gamedata/config, CS/CoP in gamedata/configs.
-                patchGameMode(dir, gameMode);
-            } else {
-                AppLog.i("FileSystem", "No gamedata in APK assets, using external gamedata.");
-            }
-            File targetFsgame = new File(dir, "fsgame.ltx");
-            installFsgameConfig(resBase, targetFsgame);
-            AppLog.i("FileSystem", "Asset check finished.");
-            if (!"olr".equals(resBase)) verifyOverlayScripts(dir, gameMode, resBase);
-        } catch (Exception e) {
-            AppLog.e("FileSystem", "Error creating game directories / extracting assets: " + e.getMessage(), e);
+    private void createGameDirectories() throws IOException {
+        Intent intent = getIntent();
+        String path = intent != null ? intent.getStringExtra("extra_game_path") : null;
+        File dir = (path != null && !path.trim().isEmpty())
+                ? new File(path.trim()) : new File(defaultGameStorage(), "olr");
+        AppLog.i("FileSystem", "Target game directory: " + dir.getAbsolutePath());
+        if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
+            throw new IOException("Cannot create game directory: " + dir);
         }
+
+        String gameMode = intent != null ? intent.getStringExtra("extra_game_mode") : null;
+        if (!"cs".equals(gameMode) && !"cop".equals(gameMode)) gameMode = "soc";
+        String resBase = "soc".equals(gameMode) ? "olr" : gameMode;
+        AppLog.i("FileSystem", "Preparing assets for " + gameMode + " from " + resBase);
+
+        String[] gamedataAssets = getAssets().list(resBase + "/gamedata");
+        if (gamedataAssets != null && gamedataAssets.length > 0) {
+            File gamedata = new File(dir, "gamedata");
+            AppLog.i("FileSystem", "Extracting assets to: " + gamedata.getAbsolutePath());
+            extractAssetFolder(resBase + "/gamedata", gamedata);
+            patchGameMode(dir, gameMode);
+        } else {
+            AppLog.i("FileSystem", "No gamedata in APK assets, using external gamedata.");
+        }
+        installFsgameConfig(resBase, new File(dir, "fsgame.ltx"));
+        AppLog.i("FileSystem", "Asset check finished.");
+        if (!"olr".equals(resBase)) verifyOverlayScripts(dir, gameMode, resBase);
+    }
+
+    private File defaultGameStorage() {
+        File external = getExternalFilesDir(null);
+        return external != null ? external : getFilesDir();
     }
 
     // The engine mounts game archives (.db) only for the directories listed in
@@ -492,50 +480,40 @@ public class OpenXRayActivity extends SDLActivity {
     // engine ends up with "0 archives" and exits with "Cannot find file
     // system.ltx" while every log still looks healthy. Always install the
     // bundled config, keeping one backup of a previously used file.
-    private void installFsgameConfig(String resBase, File targetFsgame) {
+    private void installFsgameConfig(String resBase, File targetFsgame) throws IOException {
         try {
             byte[] bundled;
-            try (java.io.InputStream in = getAssets().open(resBase + "/fsgame.ltx")) {
+            try (InputStream in = getAssets().open(resBase + "/fsgame.ltx")) {
                 bundled = readAll(in);
             }
-            if (bundled == null || bundled.length == 0) {
-                AppLog.w("FileSystem", "Bundled fsgame.ltx missing for " + resBase + ", keeping the existing one.");
-                return;
+            String text = new String(bundled, java.nio.charset.StandardCharsets.UTF_8);
+            if (!text.contains("$arch_dir$")) {
+                throw new IOException("Bundled fsgame.ltx has no $arch_dir$ entry for " + resBase);
             }
 
-            if (targetFsgame.exists()) {
-                byte[] current = readFile(targetFsgame);
+            AtomicFile target = new AtomicFile(targetFsgame);
+            if (targetFsgame.exists() || new File(targetFsgame.getPath() + ".bak").exists()) {
+                byte[] current = target.readFully();
                 if (Arrays.equals(bundled, current)) {
                     AppLog.i("FileSystem", "fsgame.ltx is up to date (" + bundled.length + " bytes).");
                     return;
                 }
                 File backup = new File(targetFsgame.getParentFile(), "fsgame.ltx.user.bak");
                 if (!backup.exists()) {
-                    try (java.io.OutputStream out = new java.io.FileOutputStream(backup)) {
-                        out.write(current);
-                    }
-                    AppLog.i("FileSystem", "Previous fsgame.ltx (" + (current == null ? 0 : current.length)
+                    writeFsgame(new AtomicFile(backup), current);
+                    AppLog.i("FileSystem", "Previous fsgame.ltx (" + current.length
                             + " bytes) backed up as fsgame.ltx.user.bak");
                 }
             }
 
-            try (java.io.OutputStream out = new java.io.FileOutputStream(targetFsgame)) {
-                out.write(bundled);
-            }
-            String text = new String(bundled, java.nio.charset.StandardCharsets.UTF_8);
-            if (!text.contains("$arch_dir$")) {
-                AppLog.w("FileSystem", "Bundled fsgame.ltx has no $arch_dir$ entry, game archives may not load.");
-            }
+            writeFsgame(target, bundled);
             AppLog.i("FileSystem", "Installed bundled fsgame.ltx (" + bundled.length + " bytes).");
-        } catch (Exception e) {
-            AppLog.e("FileSystem", "Could not install fsgame.ltx: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new IOException("Cannot install " + targetFsgame + ": " + e.getMessage(), e);
         }
     }
 
-    private static byte[] readAll(java.io.InputStream in) throws java.io.IOException {
-        if (in == null) {
-            return null;
-        }
+    private static byte[] readAll(InputStream in) throws IOException {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
         int read;
@@ -545,18 +523,21 @@ public class OpenXRayActivity extends SDLActivity {
         return out.toByteArray();
     }
 
-    private static byte[] readFile(File file) {
-        if (!file.exists()) {
-            return null;
+    private static void writeFsgame(AtomicFile file, byte[] data) throws IOException {
+        FileOutputStream output = file.startWrite();
+        try {
+            output.write(data);
+            file.finishWrite(output);
+        } catch (IOException e) {
+            file.failWrite(output);
+            throw e;
         }
-        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-            return readAll(in);
-        } catch (Exception e) {
-            return null;
+        if (!Arrays.equals(data, file.readFully())) {
+            throw new IOException("Could not confirm the write to " + file.getBaseFile());
         }
     }
 
-    private void extractAssetFolder(String assetPath, File targetDir) {
+    private void extractAssetFolder(String assetPath, File targetDir) throws IOException {
         try {
             String[] files = getAssets().list(assetPath);
             if (files == null || files.length == 0) {
@@ -587,8 +568,8 @@ public class OpenXRayActivity extends SDLActivity {
                     extractAssetFolder(assetPath + "/" + file, new File(targetDir, file));
                 }
             }
-        } catch (Exception e) {
-            AppLog.e("FileSystem", "extractAssetFolder error for " + assetPath + ": " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new IOException("Cannot extract " + assetPath + " to " + targetDir + ": " + e.getMessage(), e);
         }
     }
 
