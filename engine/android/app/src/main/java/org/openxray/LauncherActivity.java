@@ -155,8 +155,9 @@ public class LauncherActivity extends AppCompatActivity {
         if (savedInstanceState != null) {
             mPendingStorageAction = savedInstanceState.getInt("pending_storage_action");
         }
-        String savedPath = appGameFolder().getAbsolutePath();
-        AppLog.init(this, savedPath);
+        // The launcher may start immediately after a crash in the default game folder.
+        // Keep its fresh capture from rotating or masking the crashed game's logs.
+        AppLog.init(this, AppLog.launcherLogDirectory(this).getAbsolutePath());
         LifecycleTrace.record(this, "onCreate");
         AppLog.i("Launcher", "LauncherActivity onCreate started");
 

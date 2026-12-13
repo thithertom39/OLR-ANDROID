@@ -236,12 +236,18 @@ public final class CrashReporter {
      */
     public static CrashInfo forCurrentSession(Context context) {
         CrashInfo info = null;
+        File launcherDir = AppLog.launcherLogDirectory(context);
         File cur = currentLogDir();
-        if (cur != null && cur.isDirectory()) info = collectLogs(cur);
+        if (cur != null && cur.isDirectory() && !launcherDir.equals(cur)) info = collectLogs(cur);
         if (info == null) {
-            List<File> dirs = candidateDirs(context);
-            if (!dirs.isEmpty()) info = collectLogs(dirs.get(0));
+            for (File dir : candidateDirs(context)) {
+                if (!dir.equals(launcherDir) && AppLog.findEngineLog(dir) != null) {
+                    info = collectLogs(dir);
+                    break;
+                }
+            }
         }
+        if (info == null && cur != null && cur.isDirectory()) info = collectLogs(cur);
         if (info == null) info = new CrashInfo();
         info.crashKind = "diagnostics";
         info.crashLine = "no crash detected - manual log upload";
@@ -884,8 +890,9 @@ public final class CrashReporter {
         if (fromLog != null) return fromLog;
         try {
             SharedPreferences p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String base = p.getString("game_path",
-                    new File(Environment.getExternalStorageDirectory(), "OpenXRay").getAbsolutePath());
+            File appFiles = context.getExternalFilesDir(null);
+            String defaultPath = new File(appFiles != null ? appFiles : context.getFilesDir(), "olr").getAbsolutePath();
+            String base = p.getString("game_path", p.getString("olr_assets_root", defaultPath));
             String mode = p.getString("game_mode", "soc");
             return new File(base, mode);
         } catch (Exception ignored) {}
@@ -905,8 +912,9 @@ public final class CrashReporter {
         List<File> out = new ArrayList<>();
         try {
             SharedPreferences p = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-            String base = p.getString("game_path",
-                    new File(Environment.getExternalStorageDirectory(), "OpenXRay").getAbsolutePath());
+            File appFiles = context.getExternalFilesDir(null);
+            String defaultPath = new File(appFiles != null ? appFiles : context.getFilesDir(), "olr").getAbsolutePath();
+            String base = p.getString("game_path", p.getString("olr_assets_root", defaultPath));
             String curMode = p.getString("game_mode", "soc");
             // Current mode first — most likely the crashed one.
             out.add(new File(base, curMode));

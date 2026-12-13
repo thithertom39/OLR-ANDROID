@@ -127,6 +127,10 @@ public class AppLog {
         }
     }
 
+    static File launcherLogDirectory(Context context) {
+        return new File(context.getFilesDir(), "launcher-logs");
+    }
+
     private static File resolveLogDirectory(Context context, String customPath) {
         if (customPath != null && !customPath.trim().isEmpty()) {
             File dir = new File(customPath.trim());
