@@ -44,9 +44,8 @@ ref_light precache_light = 0;
 using namespace xray;
 
 // ---------------------------------------------------------------------------
-// Frame stall watchdog + per-phase frame tracing (Android debug builds).
-// Goal: when a frame never finishes (the post-eStart freeze on Mali), dump the
-// main thread's stack at the exact stall point instead of guessing.
+// Frame stall watchdog and frame tracing on Android. Capture the main thread's
+// registers and kernel wait state when loading or rendering stops progressing.
 // ---------------------------------------------------------------------------
 #if defined(XR_PLATFORM_ANDROID) && !defined(_EDITOR)
 #include <atomic>
@@ -62,6 +61,7 @@ using namespace xray;
 #include <time.h>
 #include <dlfcn.h>
 #include <android/log.h>
+#include <sys/syscall.h>
 #include <sys/ucontext.h>
 #include <sys/stat.h>
 #include <dirent.h>
@@ -179,7 +179,9 @@ FILE* g_ftf = nullptr;
 pthread_mutex_t g_ftf_mtx = PTHREAD_MUTEX_INITIALIZER;
 char g_ftf_path[1024] = { 0 };
 
-void emit_to_file(const char* buf, bool flush_now)
+enum class TraceWrite { Buffered, Flush, TryFlush };
+
+void emit_to_file(const char* buf, TraceWrite write)
 {
     char stamp[32] = { 0 };
     timespec ts{};
@@ -189,7 +191,9 @@ void emit_to_file(const char* buf, bool flush_now)
     snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d.%03d | ",
         t.tm_hour, t.tm_min, t.tm_sec, (int)(ts.tv_nsec / 1000000));
 
-    if (flush_now)
+    // Explicit timing captures require complete records. Stall reporting
+    // can still use Logcat when the frame thread owns the file lock.
+    if (write == TraceWrite::Flush)
         pthread_mutex_lock(&g_ftf_mtx);
     else if (pthread_mutex_trylock(&g_ftf_mtx) != 0)
         return;
@@ -198,7 +202,7 @@ void emit_to_file(const char* buf, bool flush_now)
         fputs(stamp, g_ftf);
         fputs(buf, g_ftf);
         fputc('\n', g_ftf);
-        if (flush_now)
+        if (write != TraceWrite::Buffered)
             fflush(g_ftf);
     }
     pthread_mutex_unlock(&g_ftf_mtx);
@@ -207,7 +211,7 @@ void emit_to_file(const char* buf, bool flush_now)
 // Per-frame phase markers. This is the hot path -- a handful per frame, on the
 // frame thread -- and an fflush is a write(2) into the storage stack, so leave
 // these to stdio's own buffering. Losing the last few lines to a hard kill is
-// fine; a stall dump goes through alog(), which does force the stream out.
+// fine; a stall dump goes through alog(), which flushes when it gets the lock.
 void vlog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void vlog(const char* fmt, ...)
 {
@@ -219,11 +223,10 @@ void vlog(const char* fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     __android_log_write(ANDROID_LOG_INFO, TAG, buf);
-    emit_to_file(buf, /*flush_now*/ false);
+    emit_to_file(buf, TraceWrite::Buffered);
 }
 
-// Stalls, crashes and state changes. Rare, and the process may be about to die,
-// so always force the line out to disk.
+// Send rare stalls and state changes to Logcat and flush the file if available.
 void alog(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void alog(const char* fmt, ...)
 {
@@ -233,7 +236,7 @@ void alog(const char* fmt, ...)
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
     __android_log_write(ANDROID_LOG_ERROR, TAG, buf);
-    emit_to_file(buf, /*flush_now*/ true);
+    emit_to_file(buf, TraceWrite::TryFlush);
 }
 
 // --- interrupted registers captured without unwinding the signal frame ---
@@ -347,8 +350,7 @@ void dump_probe_snapshot(const char* why, const ProbeSnapshot& snapshot)
 }
 
 // ---------------------------------------------------------------------------
-// /proc inspection: the only reliable way to tell "blocked in a driver ioctl"
-// (D state) from "sleeping on a lock/futex" (S state) on Android.
+// /proc inspection records the kernel wait independently of the userspace PC.
 // ---------------------------------------------------------------------------
 bool read_proc(const char* path, char* out, size_t cap)
 {
@@ -365,7 +367,7 @@ bool read_proc(const char* path, char* out, size_t cap)
     return out[0] != 0;
 }
 
-// 'R' runnable, 'S' interruptible sleep, 'D' uninterruptible sleep (driver ioctl)
+// 'R' runnable, 'S' interruptible sleep, 'D' uninterruptible sleep.
 char thread_state(pid_t tid, char* stat_out, size_t cap)
 {
     char path[128];
@@ -381,41 +383,54 @@ char thread_state(pid_t tid, char* stat_out, size_t cap)
     return *p;
 }
 
-// aarch64 syscall numbers that actually matter for a frame stall
+// Use the syscall table for the ABI being built.
 const char* syscall_name(long nr)
 {
     switch (nr)
     {
-    case 7:   return "poll";
-    case 19:  return "eventfd2";
-    case 22:  return "timerfd_create";
-    case 25:  return "fcntl";
-    case 29:  return "ioctl";
-    case 43:  return "statfs";
-    case 56:  return "openat";
-    case 57:  return "close";
-    case 61:  return "getdents64";
-    case 63:  return "read";
-    case 64:  return "write";
-    case 66:  return "writev";
-    case 73:  return "ppoll";
-    case 94:  return "ftruncate";
-    case 98:  return "futex";
-    case 101: return "nanosleep";
-    case 115: return "clock_nanosleep";
-    case 124: return "sched_yield";
-    case 143: return "flock";
-    case 160: return "setrlimit";
-    case 167: return "prctl";
-    case 203: return "mlock";
-    case 215: return "munmap";
-    case 222: return "mmap";
-    case 232: return "epoll_wait";
-    case 233: return "madvise";
-    case 275: return "splice";
-    case 286: return "inotify_add_watch";
-    case 294: return "inotify_init1";
-    default:  return "?";
+#ifdef SYS_poll
+    case SYS_poll: return "poll";
+#endif
+#ifdef SYS_epoll_wait
+    case SYS_epoll_wait: return "epoll_wait";
+#endif
+#ifdef SYS_epoll_pwait2
+    case SYS_epoll_pwait2: return "epoll_pwait2";
+#endif
+    case SYS_eventfd2: return "eventfd2";
+    case SYS_epoll_pwait: return "epoll_pwait";
+    case SYS_timerfd_create: return "timerfd_create";
+    case SYS_fcntl: return "fcntl";
+    case SYS_ioctl: return "ioctl";
+    case SYS_statfs: return "statfs";
+    case SYS_openat: return "openat";
+    case SYS_close: return "close";
+    case SYS_getdents64: return "getdents64";
+    case SYS_read: return "read";
+    case SYS_write: return "write";
+    case SYS_writev: return "writev";
+    case SYS_pread64: return "pread64";
+    case SYS_ppoll: return "ppoll";
+    case SYS_ftruncate: return "ftruncate";
+    case SYS_futex: return "futex";
+    case SYS_nanosleep: return "nanosleep";
+    case SYS_clock_nanosleep: return "clock_nanosleep";
+    case SYS_sched_yield: return "sched_yield";
+    case SYS_flock: return "flock";
+    case SYS_prctl: return "prctl";
+    case SYS_mlock: return "mlock";
+    case SYS_munmap: return "munmap";
+#ifdef SYS_mmap
+    case SYS_mmap: return "mmap";
+#endif
+#ifdef SYS_mmap2
+    case SYS_mmap2: return "mmap2";
+#endif
+    case SYS_madvise: return "madvise";
+    case SYS_splice: return "splice";
+    case SYS_inotify_add_watch: return "inotify_add_watch";
+    case SYS_inotify_init1: return "inotify_init1";
+    default: return "unknown";
     }
 }
 
@@ -437,14 +452,14 @@ void log_proc(const char* label, pid_t tid)
     {
         long nr = 0;
         const int got = sscanf(buf, "%ld", &nr);
-        alog("        syscall = %s", got == 1 ? syscall_name(nr) : "?");
+        alog("        syscall = %s", got == 1 ? (nr < 0 ? "<no active syscall>" : syscall_name(nr)) : buf);
         alog("        raw     = %s", buf); // nr arg0..arg5 sp pc
     }
     else
         alog("        syscall = <unavailable>");
 
     snprintf(path, sizeof(path), "/proc/self/task/%d/stack", (int)tid);
-    alog("        stack   = %s", read_proc(path, buf, sizeof(buf)) ? buf : "<needs root>");
+    alog("        stack   = %s", read_proc(path, buf, sizeof(buf)) ? buf : "<unavailable>");
 
     alog("        stat    = %s", stat);
 }
@@ -517,6 +532,7 @@ struct TextureLoadSnapshot
     TextureLoadPhase phase = TextureLoadPhase::Read;
     int face = -1;
     int mip = -1;
+    std::chrono::steady_clock::time_point phaseStarted{};
     char path[384]{};
 };
 
@@ -535,6 +551,7 @@ bool texture_load_begin(const char* path, bool detailed)
     activeTextureLoad.phase = TextureLoadPhase::Read;
     activeTextureLoad.face = -1;
     activeTextureLoad.mip = -1;
+    activeTextureLoad.phaseStarted = std::chrono::steady_clock::now();
     snprintf(activeTextureLoad.path, sizeof(activeTextureLoad.path), "%s", path);
     g_texture_progress.fetch_add(1, std::memory_order_relaxed);
     return true;
@@ -548,6 +565,7 @@ void texture_load_mark(TextureLoadPhase phase, int face, int mip)
     activeTextureLoad.phase = phase;
     activeTextureLoad.face = face;
     activeTextureLoad.mip = mip;
+    activeTextureLoad.phaseStarted = std::chrono::steady_clock::now();
     g_texture_progress.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -578,8 +596,10 @@ static void log_active_texture_load()
     case TextureLoadPhase::Allocate: phase = "allocate"; break;
     case TextureLoadPhase::Upload:   phase = "upload"; break;
     }
-    alog("    active GLES texture: tid=%d phase=%s face=%d mip=%d path='%s'",
-        static_cast<int>(snapshot.tid), phase, snapshot.face, snapshot.mip, snapshot.path);
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - snapshot.phaseStarted).count();
+    alog("    active GLES texture: tid=%d phase=%s face=%d mip=%d phase_elapsed_ms=%lld path='%s'",
+        static_cast<int>(snapshot.tid), phase, snapshot.face, snapshot.mip, static_cast<long long>(elapsed), snapshot.path);
 }
 
 void* watchdog_main(void*)
@@ -639,7 +659,7 @@ void* watchdog_main(void*)
                 snprintf(progress, sizeof(progress), "[ft] GLES texture loading is progressing after %.1fs without a frame checkpoint (step=%llu)",
                     std::chrono::duration<double>(idle).count(), static_cast<unsigned long long>(textureProgress));
                 __android_log_write(ANDROID_LOG_INFO, TAG, progress);
-                emit_to_file(progress, /*flush_now*/ true);
+                emit_to_file(progress, TraceWrite::TryFlush);
                 log_active_texture_load();
                 log_memory_fields("/proc/self/status", {"VmRSS:", "VmHWM:", "VmSwap:"});
             }
@@ -967,7 +987,7 @@ void finish_frame(bool eligible, IGame_Level* level)
         double(_sqrt(state.maxPositionDeltaSq)), double(_sqrt(state.maxDirectionDeltaSq)),
         Device.dwWidth, Device.dwHeight, elapsed * 1000.0 / state.frames, p95Bin);
     Msg("%s", summary);
-    ft::emit_to_file(summary, /*flush_now*/ true);
+    ft::emit_to_file(summary, ft::TraceWrite::Flush);
     if (capture)
     {
         // Write one record per window so the capture does not require per-frame I/O.
@@ -978,7 +998,7 @@ void finish_frame(bool eligible, IGame_Level* level)
         const auto count = std::min<size_t>(state.frames, intervalUs.size());
         for (size_t i = 0; i < count; ++i)
             cursor += snprintf(cursor, size_t(record + sizeof(record) - cursor), "%s%u", i ? "," : "", intervalUs[i]);
-        ft::emit_to_file(record, /*flush_now*/ true);
+        ft::emit_to_file(record, ft::TraceWrite::Flush);
     }
     state.windowStart = end;
     state.cpuStart = cpuEnd;
