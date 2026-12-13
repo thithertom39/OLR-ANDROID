@@ -40,7 +40,7 @@ public:
     virtual void overdrawEnd() override;
     //	Resources control
     virtual void DeferredLoad(bool E) override;
-    virtual void ResourcesDeferredUpload() override;
+    virtual bool ResourcesDeferredUpload(bool (*stopRequested)()) override;
     virtual void ResourcesDeferredUnload() override;
     virtual void ResourcesGetMemoryUsage(u64& m_base, u32& c_base, u64& m_lmaps, u32& c_lmaps) override;
     virtual void ResourcesDestroyNecessaryTextures() override;

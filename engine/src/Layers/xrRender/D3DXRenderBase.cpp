@@ -229,9 +229,9 @@ void D3DXRenderBase::DeferredLoad(bool E)
 {
     Resources->DeferredLoad(E);
 }
-void D3DXRenderBase::ResourcesDeferredUpload()
+bool D3DXRenderBase::ResourcesDeferredUpload(bool (*stopRequested)())
 {
-    Resources->DeferredUpload();
+    return Resources->DeferredUpload(stopRequested);
 }
 void D3DXRenderBase::ResourcesDeferredUnload()
 {

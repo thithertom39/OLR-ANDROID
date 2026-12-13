@@ -367,12 +367,13 @@ void CResourceManager::Delete(const Shader* S)
     Msg("! ERROR: Failed to find complete shader");
 }
 
-void CResourceManager::DeferredUpload()
+bool CResourceManager::DeferredUpload([[maybe_unused]] bool (*stopRequested)())
 {
     if (!Device.b_is_Ready)
-        return;
+        return true;
 
     ZoneScoped;
+    bool finished = true;
 
 #if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
     const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
@@ -392,21 +393,38 @@ void CResourceManager::DeferredUpload()
         reportBatch("begin", 0);
         timer.Start();
     }
+    CTimer memoryCheck;
+    if (stopRequested)
+        memoryCheck.Start();
 #endif
 
 #if defined(USE_DX11)
     xr_parallel_for_each(m_textures, [&](auto m_tex) { m_tex.second->Load(); });
 #elif defined(USE_OGL) // XXX: OGL: Set additional contexts for all worker threads?
     for (auto& texture : m_textures)
+    {
+#if defined(XR_PLATFORM_ANDROID)
+        if (stopRequested && memoryCheck.GetElapsed_ms() >= 500)
+        {
+            if (stopRequested())
+            {
+                finished = false;
+                break;
+            }
+            memoryCheck.Start();
+        }
+#endif
         texture.second->Load();
+    }
 #else
 #   error No graphics API selected or enabled!
 #endif
 
 #if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
     if (audit)
-        reportBatch("end", timer.GetElapsed_ms());
+        reportBatch(finished ? "end" : "stopped", timer.GetElapsed_ms());
 #endif
+    return finished;
 }
 
 void CResourceManager::DeferredUnload()

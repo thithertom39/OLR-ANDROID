@@ -416,7 +416,7 @@ void IGame_Persistent::OnGameStart()
 
 #ifndef _EDITOR
 #if defined(XR_PLATFORM_ANDROID)
-static bool skipPrefetchForMemoryPressure(pcstr stage)
+static bool isPrefetchMemoryLow(pcstr stage, bool reportAvailable = true)
 {
     if (strstr(Core.Params, "-android_keep_prefetch"))
         return false;
@@ -434,25 +434,32 @@ static bool skipPrefetchForMemoryPressure(pcstr stage)
     bool lowMemory = false;
     const auto activity = static_cast<jobject>(SDL_AndroidGetActivity());
     const auto activityClass = activity ? env->GetObjectClass(activity) : nullptr;
-    const auto query = activityClass ? env->GetMethodID(activityClass, "isSystemMemoryLowForPrefetch", "(Ljava/lang/String;)Z") : nullptr;
+    const auto query = activityClass ?
+        env->GetMethodID(activityClass, "isSystemMemoryLowForPrefetch", "(Ljava/lang/String;Z)Z") : nullptr;
     if (query)
     {
         const auto label = env->NewStringUTF(stage);
         if (label)
-            lowMemory = env->CallBooleanMethod(activity, query, label) == JNI_TRUE;
+            lowMemory = env->CallBooleanMethod(activity, query, label, jboolean(reportAvailable)) == JNI_TRUE;
     }
     if (env->ExceptionCheck())
     {
         env->ExceptionClear();
         lowMemory = false;
-        Msg("! [prefetch] Android memory status unavailable before %s", stage);
+        if (reportAvailable)
+            Msg("! [prefetch] Android memory status unavailable %s", stage);
     }
     env->PopLocalFrame(nullptr);
 
     if (lowMemory)
-        Msg("* [prefetch] Android reports low memory before %s; skipping remaining prefetch (peak_rss_kib=%zu)",
+        Msg("* [prefetch] Android reports low memory %s (peak_rss_kib=%zu)",
             stage, Memory.mem_usage());
     return lowMemory;
+}
+
+static bool stopTexturePrefetchForMemoryPressure()
+{
+    return isPrefetchMemoryLow("during textures", false);
 }
 #endif
 
@@ -466,30 +473,56 @@ void IGame_Persistent::Prefetch()
     const auto memoryBefore = Memory.mem_usage();
 
 #if defined(XR_PLATFORM_ANDROID)
-    if (skipPrefetchForMemoryPressure("objects"))
+    if (isPrefetchMemoryLow("before objects"))
         return;
+    const auto releasePrefetch = [this]() {
+        u64 baseBefore = 0, lightmapsBefore = 0, baseAfter = 0, lightmapsAfter = 0;
+        u32 baseCount = 0, lightmapCount = 0;
+        GEnv.Render->ResourcesGetMemoryUsage(baseBefore, baseCount, lightmapsBefore, lightmapCount);
+        ObjectPool.clear();
+        GEnv.Render->models_Clear(true);
+        GEnv.Render->ResourcesGetMemoryUsage(baseAfter, baseCount, lightmapsAfter, lightmapCount);
+        Msg("* [prefetch] Released warm objects and unused models: texture_payload_bytes=%llu -> %llu",
+            static_cast<unsigned long long>(baseBefore + lightmapsBefore),
+            static_cast<unsigned long long>(baseAfter + lightmapsAfter));
+    };
 #endif
     Log("Loading objects...");
     ObjectPool.prefetch();
 #if defined(XR_PLATFORM_ANDROID)
     const auto memoryAfterObjects = Memory.mem_usage();
-    if (skipPrefetchForMemoryPressure("models"))
+    if (isPrefetchMemoryLow("before models"))
+    {
+        releasePrefetch();
         return;
+    }
 #endif
 
     Log("Loading models...");
     GEnv.Render->models_Prefetch();
 #if defined(XR_PLATFORM_ANDROID)
     const auto memoryAfterModels = Memory.mem_usage();
-    if (skipPrefetchForMemoryPressure("textures"))
+    if (isPrefetchMemoryLow("before textures"))
+    {
+        releasePrefetch();
         return;
+    }
 #endif
 
     Log("Loading textures...");
+#if defined(XR_PLATFORM_ANDROID)
+    const bool keepPrefetch = strstr(Core.Params, "-android_keep_prefetch") != nullptr;
+    const bool finished = GEnv.Render->ResourcesDeferredUpload(keepPrefetch ? nullptr : stopTexturePrefetchForMemoryPressure);
+#else
     GEnv.Render->ResourcesDeferredUpload();
+#endif
 
     const auto memoryAfter = Memory.mem_usage();
 
+#if defined(XR_PLATFORM_ANDROID)
+    if (!finished || isPrefetchMemoryLow("after textures"))
+        releasePrefetch();
+#endif
     Msg("* [prefetch] time:   %d ms", timer.GetElapsed_ms());
 #if defined(XR_PLATFORM_ANDROID)
     // Linux getrusage returns the process RSS high-water mark in KiB.

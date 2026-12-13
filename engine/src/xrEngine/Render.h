@@ -372,7 +372,7 @@ public:
 
     //	Resources control
     virtual void DeferredLoad(bool E) = 0;
-    virtual void ResourcesDeferredUpload() = 0;
+    virtual bool ResourcesDeferredUpload(bool (*stopRequested)() = nullptr) = 0;
     virtual void ResourcesDeferredUnload() = 0;
     virtual void ResourcesGetMemoryUsage(u64& m_base, u32& c_base, u64& m_lmaps, u32& c_lmaps) = 0;
     virtual void ResourcesDestroyNecessaryTextures() = 0;
