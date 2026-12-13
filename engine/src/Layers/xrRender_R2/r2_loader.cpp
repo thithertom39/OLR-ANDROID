@@ -68,7 +68,6 @@ void CRender::level_Load(IReader* fs)
         g_pGamePersistent->LoadTitle("st_loading_geometry");
         {
             CStreamReader* geom = FS.rs_open("$level$", "level.geom");
-            R_ASSERT2(geom, "level.geom");
             LoadBuffers(geom, false);
             LoadSWIs(geom);
             FS.r_close(geom);
@@ -217,7 +216,8 @@ void CRender::LoadBuffers(CStreamReader* base_fs, bool alternative)
 {
     ZoneScoped;
 
-    R_ASSERT2(base_fs, "Could not load geometry. File not found.");
+    const pcstr geometryFile = alternative ? "level.geomX" : "level.geom";
+    CHECK_OR_EXIT(base_fs, make_string("Level geometry file '%s' is missing", geometryFile));
     Resources->Evict();
     // Vertex buffers
     {
@@ -227,40 +227,47 @@ void CRender::LoadBuffers(CStreamReader* base_fs, bool alternative)
 
         // Use DX9-style declarators
         CStreamReader* fs = base_fs->open_chunk(fsL_VB);
-        R_ASSERT2(fs, "Could not load geometry. File 'level.geom?' corrupted.");
+        CHECK_OR_EXIT(fs && fs->length() >= sizeof(u32),
+            make_string("Level geometry '%s' has no complete vertex buffer chunk", geometryFile));
 
         const u32 count = fs->r_u32();
+        CHECK_OR_EXIT(count <= static_cast<size_t>(fs->elapsed()) / (sizeof(VertexElement) + sizeof(u32)),
+            make_string("Vertex buffer count exceeds chunk size in '%s'", geometryFile));
         decls.resize(count);
         vbuffers.resize(count);
 
-        constexpr size_t buffer_size = (MAXD3DDECLLENGTH + 1) * sizeof(VertexElement);
         for (u32 i = 0; i < count; i++)
         {
-            // decl
-            VertexElement* dcl = (VertexElement*)xr_alloca(buffer_size);
-            fs->r(dcl, buffer_size);
-            fs->advance(-(int)buffer_size);
+            VertexElement dcl[MAXD3DDECLLENGTH + 1];
+            const size_t position = fs->tell();
+            const size_t elements = std::min(std::size(dcl), static_cast<size_t>(fs->elapsed()) / sizeof(VertexElement));
+            fs->r(dcl, elements * sizeof(VertexElement));
+            const auto end = dcl + elements;
+            const auto sentinel = std::find_if(dcl, end, [](const VertexElement& element) { return element.Stream == 0xFF; });
+            CHECK_OR_EXIT(sentinel != end && sentinel != dcl,
+                make_string("Invalid vertex declaration in '%s' buffer %u", geometryFile, i));
+            const size_t declarationLength = sentinel - dcl + 1;
+            decls[i].assign(dcl, declarationLength);
+            fs->seek(position + declarationLength * sizeof(VertexElement));
 
-            const u32 dcl_len = GetDeclLength(dcl) + 1;
-            decls[i].resize(dcl_len);
-            fs->r(decls[i].begin(), dcl_len * sizeof(VertexElement));
-
-            // count, size
+            CHECK_OR_EXIT(static_cast<size_t>(fs->elapsed()) >= sizeof(u32),
+                make_string("Missing vertex count in '%s' buffer %u", geometryFile, i));
             const u32 vCount = fs->r_u32();
             const u32 vSize = GetDeclVertexSize(dcl, 0);
+            CHECK_OR_EXIT(vSize && vCount <= static_cast<size_t>(fs->elapsed()) / vSize,
+                make_string("Invalid vertex data size in '%s' buffer %u", geometryFile, i));
+            const size_t bytes = size_t(vCount) * vSize;
 #ifndef MASTER_GOLD
-            Msg("* [Loading VB] %d verts, %d Kb", vCount, (vCount * vSize) / 1024);
+            Msg("* [Loading VB] %u verts, %zu Kb", vCount, bytes / 1024);
 #endif
 
             // Create and fill
             //  TODO: DX11: Check fragmentation.
             //  Check if buffer is less then 2048 kb
-            vbuffers[i].Create(vCount * vSize);
+            vbuffers[i].Create(bytes);
             u8* pData = static_cast<u8*>(vbuffers[i].Map());
-            fs->r(pData, vCount * vSize);
+            fs->r(pData, bytes);
             vbuffers[i].Unmap(true); // upload vertex data
-
-            //			fs->advance			(vCount*vSize);
         }
         fs->close();
     }
@@ -271,13 +278,22 @@ void CRender::LoadBuffers(CStreamReader* base_fs, bool alternative)
         xr_vector<IndexStagingBuffer>& ibuffers = alternative ? xIB : nIB;
 
         CStreamReader* fs = base_fs->open_chunk(fsL_IB);
+        CHECK_OR_EXIT(fs && fs->length() >= sizeof(u32),
+            make_string("Level geometry '%s' has no complete index buffer chunk", geometryFile));
         const u32 count = fs->r_u32();
+        CHECK_OR_EXIT(count <= static_cast<size_t>(fs->elapsed()) / sizeof(u32),
+            make_string("Index buffer count exceeds chunk size in '%s'", geometryFile));
         ibuffers.resize(count);
         for (u32 i = 0; i < count; i++)
         {
+            CHECK_OR_EXIT(static_cast<size_t>(fs->elapsed()) >= sizeof(u32),
+                make_string("Missing index count in '%s' buffer %u", geometryFile, i));
             const u32 iCount = fs->r_u32();
+            CHECK_OR_EXIT(iCount <= static_cast<size_t>(fs->elapsed()) / sizeof(u16),
+                make_string("Invalid index data size in '%s' buffer %u", geometryFile, i));
+            const size_t bytes = size_t(iCount) * sizeof(u16);
 #ifndef MASTER_GOLD
-            Msg("* [Loading IB] %d indices, %d Kb", iCount, (iCount * 2) / 1024);
+            Msg("* [Loading IB] %u indices, %zu Kb", iCount, bytes / 1024);
 #endif
 
             // Create and fill
@@ -287,18 +303,16 @@ void CRender::LoadBuffers(CStreamReader* base_fs, bool alternative)
             // Retain a bounded CPU copy of the immutable level indices only
             // when static batching is requested.
             const bool retain = (GLStaticIndexBatch::MainEnabled() || GLStaticIndexBatch::ShadowEnabled()) &&
-                GLStaticIndexBatch::RetainSource(size_t(iCount) * sizeof(u16));
-            ibuffers[i].Create(iCount * 2, retain);
+                GLStaticIndexBatch::RetainSource(bytes);
+            ibuffers[i].Create(bytes, retain);
             if (retain)
                 ibuffers[i].MarkStaticBatchSource();
 #else
-            ibuffers[i].Create(iCount * 2);
+            ibuffers[i].Create(bytes);
 #endif
             u8* pData = static_cast<u8*>(ibuffers[i].Map());
-            fs->r(pData, iCount * 2);
+            fs->r(pData, bytes);
             ibuffers[i].Unmap(true); // upload index data
-
-            //			fs().advance		(iCount*2);
         }
         fs->close();
     }
@@ -476,11 +490,13 @@ void CRender::LoadSWIs(CStreamReader* base_fs)
 {
     ZoneScoped;
 
-    // allocate memory for portals
-    if (base_fs->find_chunk(fsL_SWIS))
+    if (CStreamReader* fs = base_fs->open_chunk(fsL_SWIS))
     {
-        CStreamReader* fs = base_fs->open_chunk(fsL_SWIS);
-        u32 item_count = fs->r_u32();
+        constexpr size_t headerSize = 5 * sizeof(u32);
+        CHECK_OR_EXIT(fs->length() >= sizeof(u32), "Missing slide-window count in 'level.geom'");
+        const u32 item_count = fs->r_u32();
+        CHECK_OR_EXIT(item_count <= static_cast<size_t>(fs->elapsed()) / headerSize,
+            "Slide-window count exceeds chunk size in 'level.geom'");
 
         for (auto& SWI : SWIs)
             xr_free(SWI.sw);
@@ -490,12 +506,16 @@ void CRender::LoadSWIs(CStreamReader* base_fs)
         SWIs.resize(item_count);
         for (u32 c = 0; c < item_count; c++)
         {
+            CHECK_OR_EXIT(static_cast<size_t>(fs->elapsed()) >= headerSize,
+                make_string("Incomplete slide-window header %u in 'level.geom'", c));
             FSlideWindowItem& swi = SWIs[c];
             swi.reserved[0] = fs->r_u32();
             swi.reserved[1] = fs->r_u32();
             swi.reserved[2] = fs->r_u32();
             swi.reserved[3] = fs->r_u32();
             swi.count = fs->r_u32();
+            CHECK_OR_EXIT(swi.count <= static_cast<size_t>(fs->elapsed()) / sizeof(FSlideWindow),
+                make_string("Invalid slide-window size %u in 'level.geom'", c));
             VERIFY(nullptr == swi.sw);
             swi.sw = xr_alloc<FSlideWindow>(swi.count);
             fs->r(swi.sw, sizeof(FSlideWindow) * swi.count);

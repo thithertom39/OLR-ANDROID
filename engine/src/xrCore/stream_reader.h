@@ -52,12 +52,12 @@ public:
 #endif
     IC intptr_t elapsed() const;
     IC const size_t& length() const;
-    IC void seek(const int& offset);
+    void seek(size_t offset);
     IC size_t tell() const;
     IC void close();
 
 public:
-    void advance(const int& offset);
+    void advance(s64 offset);
     void r(void* buffer, size_t buffer_size) override;
     CStreamReader* open_chunk(const size_t& chunk_id);
     u32 find_chunk(u32 ID, bool* bCompressed = nullptr);

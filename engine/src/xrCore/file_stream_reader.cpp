@@ -2,6 +2,7 @@
 #include "file_stream_reader.h"
 
 #if defined(XR_PLATFORM_POSIX)
+#include <cerrno>
 #include <fcntl.h>
 #endif
 
@@ -24,10 +25,17 @@ void CFileStreamReader::construct(pcstr file_name, const size_t& window_size)
     pstr conv_fn = xr_strdup(file_name);
     convert_path_separators(conv_fn);
     m_file_handle = ::open(conv_fn, O_RDONLY);
+    const int openError = errno;
     xr_free(conv_fn);
-    VERIFY(m_file_handle != -1);
-    struct stat file_info;
-    ::fstat(m_file_handle, &file_info);
+    CHECK_OR_EXIT(m_file_handle != -1,
+        make_string("Cannot open streamed file '%s' (errno %d)", file_name, openError));
+    struct stat file_info{};
+    const int status = ::fstat(m_file_handle, &file_info);
+    const int statError = errno;
+    CHECK_OR_EXIT(status == 0,
+        make_string("Cannot get size of streamed file '%s' (errno %d)", file_name, statError));
+    CHECK_OR_EXIT(S_ISREG(file_info.st_mode) && file_info.st_size > 0,
+        make_string("Streamed file '%s' is empty or is not a regular file", file_name));
     size_t file_size = (size_t)file_info.st_size;
     inherited::construct(m_file_handle, 0, file_size, file_size, window_size);
 #else
