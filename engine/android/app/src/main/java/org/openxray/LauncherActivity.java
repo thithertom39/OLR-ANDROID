@@ -9,6 +9,8 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -34,6 +36,7 @@ import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.FileReader;
 import java.io.InputStream;
@@ -569,7 +572,6 @@ public class LauncherActivity extends AppCompatActivity {
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent) {}
         });
         updateLaunchProfileStatus();
-        refreshFxaaFromConfig();
 
         int lookSens = mPrefs.getInt("look_sens", 10);
         mSeekLookSens.setProgress(lookSens);
@@ -775,15 +777,29 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private static boolean userLtxExists(File target) {
-        return target.exists() || new File(target.getPath() + ".bak").exists();
+        return target.exists() || userLtxBackup(target).exists();
     }
 
-    private static java.util.List<String> readUserLtxLines(File target) throws java.io.IOException {
+    private static File userLtxBackup(File target) {
+        return new File(target.getPath() + ".bak");
+    }
+
+    private static void replaceUserLtx(File source, File target) throws IOException {
+        try {
+            Os.rename(source.getAbsolutePath(), target.getAbsolutePath());
+        } catch (ErrnoException e) {
+            throw new IOException("Could not replace " + target + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static java.util.List<String> readUserLtxLines(File target) throws IOException {
         java.util.List<String> lines = new java.util.ArrayList<>();
-        if (!userLtxExists(target)) return lines;
-        // openRead restores a backup after an interrupted atomic write.
+        // Recover files from the earlier Android AtomicFile writer.
+        File backup = userLtxBackup(target);
+        if (backup.exists()) replaceUserLtx(backup, target);
+        if (!target.exists()) return lines;
         try (BufferedReader reader = new BufferedReader(new java.io.InputStreamReader(
-                new android.util.AtomicFile(target).openRead(), java.nio.charset.StandardCharsets.UTF_8))) {
+                new FileInputStream(target), java.nio.charset.StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) lines.add(line);
         }
@@ -887,26 +903,28 @@ public class LauncherActivity extends AppCompatActivity {
         return result;
     }
 
-    private static void writeUserLtxLines(File target, java.util.List<String> lines) throws java.io.IOException {
-        File parent = target.getParentFile();
-        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
-            throw new java.io.IOException("Could not create " + parent);
+    private static void writeUserLtxLines(File target, java.util.List<String> lines) throws IOException {
+        File parent = target.getAbsoluteFile().getParentFile();
+        if (!parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+            throw new IOException("Could not create " + parent);
         }
-        android.util.AtomicFile atomic = new android.util.AtomicFile(target);
-        java.io.FileOutputStream stream = null;
+        File pending = File.createTempFile(".olr-user-", ".tmp", parent);
         try {
-            stream = atomic.startWrite();
-            BufferedWriter writer = new BufferedWriter(new java.io.OutputStreamWriter(stream,
-                    java.nio.charset.StandardCharsets.UTF_8));
-            for (String line : lines) {
-                writer.write(line);
-                writer.newLine();
+            try (FileOutputStream stream = new FileOutputStream(pending);
+                    BufferedWriter writer = new BufferedWriter(new java.io.OutputStreamWriter(stream,
+                            java.nio.charset.StandardCharsets.UTF_8))) {
+                for (String line : lines) {
+                    writer.write(line);
+                    writer.newLine();
+                }
+                writer.flush();
+                stream.getFD().sync();
             }
-            writer.flush();
-            atomic.finishWrite(stream);
-        } catch (java.io.IOException e) {
-            if (stream != null) atomic.failWrite(stream);
-            throw e;
+            replaceUserLtx(pending, target);
+        } finally {
+            if (!pending.delete() && pending.exists()) {
+                AppLog.w("Launcher", "Could not remove temporary settings file: " + pending);
+            }
         }
     }
 
@@ -942,7 +960,6 @@ public class LauncherActivity extends AppCompatActivity {
         AppLog.resumeCapture();
         checkGamePathStatus();
         LifecycleTrace.record(this, "onResume");
-        refreshFxaaFromConfig();
         updateRenderBackendStatus();
     }
 
@@ -976,7 +993,6 @@ public class LauncherActivity extends AppCompatActivity {
             mBtnStartGame.setEnabled(false);
             return false;
         }
-        refreshFxaaFromConfig();
         File dir = new File(mEditGamePath.getText().toString().trim());
         if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
             mTextPathStatus.setText("Allow file access to check this game folder.");
@@ -984,6 +1000,7 @@ public class LauncherActivity extends AppCompatActivity {
             mBtnStartGame.setEnabled(true);
             return false;
         }
+        refreshFxaaFromConfig();
         int count = 0;
         for (String suffix : OLR_ARCHIVE_SUFFIXES) {
             File archive = new File(dir, "gamedata." + suffix);
@@ -1114,10 +1131,12 @@ public class LauncherActivity extends AppCompatActivity {
             graphicsPreset = ((GraphicsPresetItem) mSpinnerGraphicsPreset.getSelectedItem()).id;
         }
 
-        if (!updateUserLtxSettingsIfChanged(pathStr, gameMode, null, mCheckNoShadows.isChecked(),
-                mCheckDLights.isChecked(), noSun, mCheckFastDxt != null && mCheckFastDxt.isChecked(),
-                graphicsPreset, resW, resH)) {
-            showStorageProblem("OLR could not write user.ltx. Check access to this folder and its _appdata_ directory.");
+        try {
+            updateUserLtxSettingsIfChanged(pathStr, gameMode, null, mCheckNoShadows.isChecked(),
+                    mCheckDLights.isChecked(), noSun, mCheckFastDxt != null && mCheckFastDxt.isChecked(),
+                    graphicsPreset, resW, resH);
+        } catch (IOException | SecurityException e) {
+            showGameFolderAccessError(dir, e);
             return;
         }
         if ((mFxaaDirty || mFxaaDetailDirty) && !writeAntialiasingSettings(findUserLtx(pathStr),
@@ -1575,9 +1594,9 @@ public class LauncherActivity extends AppCompatActivity {
         return previous.length != 7 || !value.equals(previous[field]);
     }
 
-    private boolean updateUserLtxSettingsIfChanged(String modePathStr, String gameMode, String diff,
+    private void updateUserLtxSettingsIfChanged(String modePathStr, String gameMode, String diff,
             boolean noShadows, boolean dLights, boolean noSun, boolean fastDxt,
-            String graphicsPreset, int resW, int resH) {
+            String graphicsPreset, int resW, int resH) throws IOException {
         String resolution = resW + "x" + resH;
         String sig = graphicsPreset + "|" + resolution + "|"
                 + noShadows + "|" + dLights + "|" + noSun + "|" + fastDxt + "|" + diff;
@@ -1591,7 +1610,7 @@ public class LauncherActivity extends AppCompatActivity {
         boolean migrateTonemap = !mPrefs.getBoolean(OLR_TONEMAP_MIGRATED, false);
         if (sameConfig && sig.equals(prev) && hasConfig && !migrateBloom && !migrateTonemap) {
             AppLog.i("Launcher", "Graphics selection unchanged, keeping in-game user.ltx");
-            return true;
+            return;
         }
         if ("none".equals(graphicsPreset)) {
             // Preset 'none' means the game owns its graphics settings, so no
@@ -1615,27 +1634,20 @@ public class LauncherActivity extends AppCompatActivity {
                 && (applyPreset || selectionValueChanged(prev, 3, Boolean.toString(dLights)));
         boolean applyFastDxt = manageGraphics
                 && (applyPreset || selectionValueChanged(prev, 5, Boolean.toString(fastDxt)));
-        boolean saved = updateUserLtxSettings(modePathStr, diff, noShadows, dLights, noSun,
+        updateUserLtxSettings(modePathStr, diff, noShadows, dLights, noSun,
                 fastDxt, graphicsPreset, resW, resH, applyResolution, applyPreset, applySun, applyLighting,
                 applyFastDxt, mCheckFxaa.isChecked(), migrateBloom, migrateTonemap);
-        if (saved) {
-            mPrefs.edit().putString(key, sig).putString(key + "_config_path", configPath)
-                    .putBoolean(OLR_BLOOM_MIGRATED, true)
-                    .putBoolean(OLR_TONEMAP_MIGRATED, true).apply();
-        }
-        return saved;
+        mPrefs.edit().putString(key, sig).putString(key + "_config_path", configPath)
+                .putBoolean(OLR_BLOOM_MIGRATED, true)
+                .putBoolean(OLR_TONEMAP_MIGRATED, true).apply();
     }
 
-    private boolean updateUserLtxSettings(String pathStr, String diff, boolean noShadows, boolean dLights, boolean noSun, boolean fastDxt, String graphicsPreset, int resW, int resH,
+    private void updateUserLtxSettings(String pathStr, String diff, boolean noShadows, boolean dLights, boolean noSun, boolean fastDxt, String graphicsPreset, int resW, int resH,
             boolean applyResolution, boolean applyPreset, boolean applySun, boolean applyLighting, boolean applyFastDxt,
-            boolean fxaaEnabled, boolean migrateBloom, boolean migrateTonemap) {
-        if (pathStr == null || pathStr.isEmpty()) return true;
+            boolean fxaaEnabled, boolean migrateBloom, boolean migrateTonemap) throws IOException {
+        if (pathStr == null || pathStr.isEmpty()) return;
         try {
             File appDataDir = new File(pathStr, "_appdata_");
-            if (!appDataDir.exists()) {
-                appDataDir.mkdirs();
-            }
-
             File targetFile = findUserLtx(pathStr);
             boolean hasUserLtx = userLtxExists(targetFile);
             java.util.List<String> currentLines = hasUserLtx ? readUserLtxLines(targetFile)
@@ -1852,11 +1864,8 @@ public class LauncherActivity extends AppCompatActivity {
             if (!hasWpn6) lines.add("bind wpn_6 k6");
 
             writeUserLtxLines(targetFile, lines);
-            return true;
         } catch (Exception e) {
-            AppLog.e("Launcher", "Could not save user.ltx settings under " + pathStr
-                    + " (API " + Build.VERSION.SDK_INT + ")", e);
-            return false;
+            throw new IOException("Could not save user.ltx under " + pathStr + ": " + e.getMessage(), e);
         }
     }
 
@@ -1959,7 +1968,22 @@ public class LauncherActivity extends AppCompatActivity {
                 if (stream.read() == -1) throw new IOException("Empty game archive: " + archive);
             }
         }
+        File config = findUserLtx(directory.getPath());
+        File backup = userLtxBackup(config);
+        File current = backup.exists() ? backup : config;
+        if (current.exists()) {
+            try (FileInputStream stream = new FileInputStream(current)) {
+                stream.read();
+            }
+        }
         // The native engine also writes fsgame.ltx, logs and extracted assets here.
+        verifyWritableDirectory(directory);
+        File appDataDirectory = new File(directory, "_appdata_");
+        if (appDataDirectory.exists()) verifyWritableDirectory(appDataDirectory);
+    }
+
+    private static void verifyWritableDirectory(File directory) throws IOException {
+        if (!directory.isDirectory()) throw new IOException("Expected directory: " + directory);
         File probe = File.createTempFile(".olr-access-", ".tmp", directory);
         if (!probe.delete()) throw new IOException("Could not remove write probe: " + probe);
     }
