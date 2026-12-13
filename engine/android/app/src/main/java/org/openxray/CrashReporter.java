@@ -46,6 +46,7 @@ public final class CrashReporter {
 
     private static final String PREFS_NAME = "openxray_launcher_prefs";
     private static final String MARKER_NAME = "openxray_session.marker";
+    private static final String PREVIOUS_MARKER_NAME = MARKER_NAME + ".bkp";
 
     /** Prefill budget for the gitreports ?details= URL parameter. */
     private static final int PREFILL_MAX_CHARS = 5000;
@@ -95,29 +96,57 @@ public final class CrashReporter {
             if (dir == null) return;
             if (!dir.exists()) dir.mkdirs();
             File marker = new File(dir, MARKER_NAME);
+            if (marker.exists()) preserveMarker(marker);
             String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
             String mode = gameMode(context);
             try (FileWriter w = new FileWriter(marker, false)) {
                 w.write(stamp + " mode=" + mode + " pid=" + android.os.Process.myPid() + "\n");
             }
-        } catch (Exception ignored) {}
+        } catch (Exception error) {
+            AppLog.w("CrashReporter", "Could not start the session marker: " + error);
+        }
     }
 
     /** Deletes the marker on a clean exit (OpenXRayActivity.onDestroy). */
-    public static void markGameStoppedCleanly(Context context) {
+    public static void markGameStoppedCleanly(Context context, String gamePath) {
         try {
-            for (File dir : candidateDirs(context)) {
-                File marker = new File(dir, MARKER_NAME);
-                if (marker.exists()) {
-                    try { marker.delete(); } catch (Exception ignored) {}
-                }
+            File dir = resolveDir(context, gamePath);
+            if (dir == null) return;
+            File marker = new File(dir, MARKER_NAME);
+            if (marker.isFile() && readSessionPid(marker) == android.os.Process.myPid()) {
+                marker.delete();
             }
         } catch (Exception ignored) {}
     }
 
-    /** Deletes all markers so the crash dialog is shown only once. */
-    public static void consumePendingCrash(Context context) {
-        markGameStoppedCleanly(context);
+    /** Retain the acknowledged session identity for subsequent manual export. */
+    public static void consumePendingCrash(CrashInfo info) {
+        if (!info.sessionMarker || info.logDir == null) return;
+        File marker = new File(info.logDir, MARKER_NAME);
+        try {
+            if (marker.isFile() && marker.lastModified() == info.markerTime
+                    && readSessionPid(marker) == info.sessionPid) {
+                preserveMarker(marker);
+            }
+        } catch (android.system.ErrnoException | SecurityException error) {
+            AppLog.w("CrashReporter", "Could not preserve the acknowledged session marker: " + error);
+        }
+    }
+
+    private static void preserveMarker(File marker) throws android.system.ErrnoException {
+        File previous = new File(marker.getParentFile(), PREVIOUS_MARKER_NAME);
+        android.system.Os.rename(marker.getAbsolutePath(), previous.getAbsolutePath());
+    }
+
+    static String describeLastKnownExit(Context context, File logDir) {
+        if (Build.VERSION.SDK_INT < 30) return null;
+        for (String name : new String[]{MARKER_NAME, PREVIOUS_MARKER_NAME}) {
+            File marker = new File(logDir, name);
+            if (!marker.isFile()) continue;
+            String info = describePlatformExit(context, readSessionPid(marker), marker.lastModified());
+            if (info != null) return info;
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ //
@@ -383,6 +412,10 @@ public final class CrashReporter {
      * meaningful tail instead of spending the budget on noise.</p>
      */
     public static String buildReport(CrashInfo info, Context context) {
+        return buildReport(info, context, true);
+    }
+
+    static String buildReport(CrashInfo info, Context context, boolean includeLiveCrashBuffer) {
         StringBuilder sb = new StringBuilder();
 
         sb.append("oxr-fp: ").append(fingerprint(info, context)).append('\n');
@@ -428,6 +461,14 @@ public final class CrashReporter {
               .append(verdict).append('\n');
         }
 
+        // Logcat can be empty when Android restricts the crash buffer.
+        // Keep the engine's evidence in the report independently of Logcat.
+        File engineFile = pickNewer(info.engineLog, info.engineLogBkp, info.markerTime);
+        if (engineFile != null) {
+            sb.append("\n===== NATIVE ENGINE (").append(engineFile.getName()).append(") =====\n");
+            for (String line : readTailLines(engineFile, 90, 12000)) sb.append(line).append('\n');
+        }
+
         // Logcat only. AppLog duplicates everything into logcat via Log.i/e, and the
         // engine's Msg() stream lands there under the "OpenXRay" tag, so a single
         // section carries the engine trace plus the native crash/tombstone lines
@@ -455,7 +496,7 @@ public final class CrashReporter {
         // The main logcat buffer only gets the signal notification; the symbolicated
         // native backtrace lands in the crash buffer, which is a different ring
         // buffer and is NOT part of openxray_logcat.log.
-        String tombstone = readCrashBuffer(CRASH_BUFFER_LINES);
+        String tombstone = includeLiveCrashBuffer ? readCrashBuffer(CRASH_BUFFER_LINES) : null;
         if (tombstone != null && !tombstone.isEmpty()) {
             sb.append("\n===== TOMBSTONE (logcat -b crash, last ")
               .append(CRASH_BUFFER_LINES).append(" lines) =====\n");

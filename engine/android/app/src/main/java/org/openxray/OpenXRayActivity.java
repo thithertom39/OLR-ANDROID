@@ -331,7 +331,9 @@ public class OpenXRayActivity extends SDLActivity {
         super.onDestroy();
         // A clean teardown: drop the crash marker so the next launcher start
         // does not offer to report a non-crash.
-        CrashReporter.markGameStoppedCleanly(this);
+        Intent intent = getIntent();
+        CrashReporter.markGameStoppedCleanly(this,
+                intent != null ? intent.getStringExtra("extra_game_path") : null);
         AppLog.close();
         // The underlying launcher may already have resumed before onDestroy.
         // Keep Java crash logging available after native/logcat teardown.

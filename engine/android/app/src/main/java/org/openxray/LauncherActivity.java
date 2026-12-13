@@ -36,8 +36,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.FileReader;
-import java.io.FileWriter;
 import java.util.Locale;
+import java.util.function.Supplier;
 
 public class LauncherActivity extends AppCompatActivity {
 
@@ -182,7 +182,6 @@ public class LauncherActivity extends AppCompatActivity {
         final CrashReporter.CrashInfo info = CrashReporter.checkPendingCrash(this);
         if (info == null) return;
 
-        final String full = CrashReporter.buildReport(info, this);
         StringBuilder msg = new StringBuilder();
         msg.append(CrashReporter.describeCrash(info));
         if (info.crashLine != null) {
@@ -200,12 +199,12 @@ public class LauncherActivity extends AppCompatActivity {
             b.setMessage(msg.toString())
                 .setPositiveButton("Send report", (d, w) -> sendCrashReportToGitHub(info));
         } else {
-            msg.append("\nAutomatic reporting is not enabled in this build "
-                    + "(no repository token was baked in at compile time).");
             b.setMessage(msg.toString());
+            b.setPositiveButton("Share Zip", (d, w) -> shareLogsZip(info.logDir,
+                    () -> CrashReporter.buildReport(info, this, false)));
         }
-        b.setNeutralButton("Copy logs", (d, w) -> copyLogs(full));
-        b.setNegativeButton("Skip", (d, w) -> CrashReporter.consumePendingCrash(this));
+        b.setNeutralButton("Copy logs", (d, w) -> copyCrashLogs(info));
+        b.setNegativeButton("Skip", (d, w) -> CrashReporter.consumePendingCrash(info));
         b.show();
     }
 
@@ -215,6 +214,15 @@ public class LauncherActivity extends AppCompatActivity {
             clipboard.setPrimaryClip(ClipData.newPlainText("OpenXRay Logs", text));
             Toast.makeText(this, "Logs copied to clipboard", Toast.LENGTH_SHORT).show();
         }
+    }
+
+    private void copyCrashLogs(CrashReporter.CrashInfo info) {
+        new Thread(() -> {
+            String report = CrashReporter.buildReport(info, this, false);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) copyLogs(report);
+            });
+        }, "CrashReportCopy").start();
     }
 
     /** One tap -> one issue. Falls back to a copyable report if it cannot send. */
@@ -231,7 +239,7 @@ public class LauncherActivity extends AppCompatActivity {
                         ? "Appended to an existing issue" : "Issue created", Toast.LENGTH_LONG).show();
                 // Only a real crash report may clear the pending marker: a
                 // diagnostics upload must not silently discard a crash.
-                if (consumeOnSuccess) CrashReporter.consumePendingCrash(this);
+                if (consumeOnSuccess) CrashReporter.consumePendingCrash(info);
                 GitHubIssueReporter.openIssue(this, result.issueUrl);
             } else {
                 // Network/token trouble must not eat the report: keep the text
@@ -243,13 +251,12 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void offerCrashReportFallback(final CrashReporter.CrashInfo info) {
-        final String full = CrashReporter.buildReport(info, this);
         new AlertDialog.Builder(this)
                 .setTitle("Report not sent")
                 .setMessage("The logs are still available. Copy them and paste them "
                         + "into a new issue, or share a zip instead.")
                 .setPositiveButton("Retry", (d, w) -> sendCrashReportToGitHub(info, false))
-                .setNeutralButton("Copy logs", (d, w) -> copyLogs(full))
+                .setNeutralButton("Copy logs", (d, w) -> copyCrashLogs(info))
                 .setNegativeButton("Close", null)
                 .show();
     }
@@ -1112,14 +1119,19 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void showLogsDialog() {
-        String basePath = mEditGamePath.getText().toString().trim();
-        String pathStr = (basePath != null && !basePath.isEmpty())
-            ? basePath
-            : basePath;
-        File logDir = (pathStr != null && !pathStr.isEmpty())
+        String pathStr = mEditGamePath.getText().toString().trim();
+        File logDir = !pathStr.isEmpty()
             ? new File(pathStr)
             : new File(Environment.getExternalStorageDirectory(), "OpenXRay");
+        new Thread(() -> {
+            String preview = buildLogsPreview(logDir);
+            runOnUiThread(() -> {
+                if (!isFinishing() && !isDestroyed()) showLogsDialog(logDir, preview);
+            });
+        }, "LogPreview").start();
+    }
 
+    private String buildLogsPreview(File logDir) {
         File appLogFile = new File(logDir, "openxray_app.log");
         File logcatFile = new File(logDir, "openxray_logcat.log");
         File appLogBkpFile = new File(logDir, "openxray_app.log.bkp");
@@ -1128,6 +1140,13 @@ public class LauncherActivity extends AppCompatActivity {
 
         StringBuilder content = new StringBuilder();
         content.append("Log directory: ").append(logDir.getAbsolutePath()).append("\n\n");
+        String exitInfo = CrashReporter.describeLastKnownExit(this, logDir);
+        if (exitInfo != null) content.append("Last known Android process exit: ").append(exitInfo).append("\n\n");
+        File launcherLog = new File(AppLog.launcherLogDirectory(this), "openxray_app.log");
+        if (launcherLog.isFile()) {
+            content.append("=== [Launcher log] (last 100 lines) ===\n")
+                    .append(readLastLines(launcherLog, 100)).append("\n\n");
+        }
 
         if (appLogFile.exists()) {
             content.append("=== [openxray_app.log (Current Session)] ===\n");
@@ -1175,17 +1194,13 @@ public class LauncherActivity extends AppCompatActivity {
             content.append(readLastLines(logcatBkpFile, 100)).append("\n");
         }
 
-        // Native crashes are logged by the system ("Fatal signal 11"), not by the
-        // app, so a plain logcat capture of our own pid never sees them.
-        String crashBuffer = readLogcatBuffer("crash");
-        if (crashBuffer != null && !crashBuffer.isEmpty()) {
-            content.append("\n=== [logcat -b crash (Native Crash / Tombstone)] (last 80 lines) ===\n");
-            content.append(crashBuffer).append("\n");
-        }
+        return content.toString();
+    }
 
+    private void showLogsDialog(File logDir, String content) {
         android.widget.ScrollView sv = new android.widget.ScrollView(this);
         TextView tv = new TextView(this);
-        tv.setText(content.toString());
+        tv.setText(content);
         tv.setTextSize(11);
         tv.setPadding(30, 20, 30, 20);
         tv.setTextIsSelectable(true);
@@ -1195,16 +1210,7 @@ public class LauncherActivity extends AppCompatActivity {
         androidx.appcompat.app.AlertDialog.Builder builder = new AlertDialog.Builder(this)
             .setTitle("OpenXRay Logs")
             .setView(sv)
-            .setPositiveButton("Share Zip", (dialog, which) -> {
-                File report = new File(logDir, "openxray_report.txt");
-                try (BufferedWriter writer = new BufferedWriter(new FileWriter(report, false))) {
-                    writer.write(content.toString());
-                } catch (Exception e) {
-                    Toast.makeText(this, "Could not save report: " + e.getMessage(), Toast.LENGTH_LONG).show();
-                    return;
-                }
-                shareLogsZip(logDir, report);
-            });
+            .setPositiveButton("Share Zip", (dialog, which) -> shareLogsZip(logDir, () -> content));
 
         // Diagnostics upload for "broken but not crashing" reports. Consumes no
         // crash marker: a pending crash stays reportable afterwards.
@@ -1216,75 +1222,118 @@ public class LauncherActivity extends AppCompatActivity {
         builder.show();
     }
 
-    private void shareLogsZip(File logDir, File report) {
-        File zipFile = new File(logDir, "openxray_logs.zip");
-        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
-                new java.io.FileOutputStream(zipFile))) {
-            addToZip(zos, report, report.getName());
-            for (String name : new String[]{
-                    "openxray_app.log", "openxray_app.log.bkp",
-                    "openxray_logcat.log", "openxray_logcat.log.bkp",
-                    "frame_trace.log", "fsgame.ltx"}) {
-                File f = new File(logDir, name);
-                if (f.exists() && f.length() > 0) addToZip(zos, f, name);
+    private void shareLogsZip(File logDir, Supplier<String> report) {
+        new Thread(() -> {
+            try {
+                AppLog.flush();
+                File zipFile = createLogsZip(logDir, report.get());
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(
+                        this, getPackageName() + ".fileprovider", zipFile);
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    Intent share = new Intent(Intent.ACTION_SEND);
+                    share.setType("application/zip");
+                    share.putExtra(Intent.EXTRA_STREAM, uri);
+                    share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    share.setClipData(ClipData.newUri(getContentResolver(), "logs", uri));
+                    startActivity(Intent.createChooser(share, "Share logs"));
+                });
+            } catch (IOException | RuntimeException e) {
+                AppLog.e("Launcher", "Could not create log archive", e);
+                runOnUiThread(() -> Toast.makeText(this,
+                        "Could not create log archive: " + e.getMessage(), Toast.LENGTH_LONG).show());
             }
-            File engineLog = AppLog.findEngineLog(logDir);
-            if (engineLog != null) {
-                addToZip(zos, engineLog, engineLog.getName());
-                File bkp = new File(engineLog.getParentFile(),
-                        engineLog.getName().replaceAll("(?i)\\.log$", ".bkp"));
-                if (bkp.exists() && bkp.length() > 0) addToZip(zos, bkp, bkp.getName());
-            }
-            for (File profile : AppLog.findRecentGpuProfiles(logDir)) {
-                addToZip(zos, profile, "_appdata_/logs/" + profile.getName());
-            }
-            File userLtx = new File(logDir, "_appdata_/user.ltx");
-            if (userLtx.exists()) addToZip(zos, userLtx, "user.ltx");
-        } catch (Exception e) {
-            Toast.makeText(this, "Could not create zip: " + e.getMessage(), Toast.LENGTH_LONG).show();
-            return;
-        }
-
-        android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(
-                this, getPackageName() + ".fileprovider", zipFile);
-        android.content.Intent share = new android.content.Intent(android.content.Intent.ACTION_SEND);
-        share.setType("application/zip");
-        share.putExtra(android.content.Intent.EXTRA_STREAM, uri);
-        share.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        share.setClipData(android.content.ClipData.newUri(getContentResolver(), "logs", uri));
-        startActivity(android.content.Intent.createChooser(share, "Share logs"));
+        }, "LogArchiveExport").start();
     }
 
-    private static void addToZip(java.util.zip.ZipOutputStream zos, File f, String entryName)
-            throws java.io.IOException {
-        zos.putNextEntry(new java.util.zip.ZipEntry(entryName));
-        try (java.io.FileInputStream fis = new java.io.FileInputStream(f)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = fis.read(buf)) > 0) zos.write(buf, 0, n);
+    private File createLogsZip(File logDir, String report) throws IOException {
+        File cache = new File(getCacheDir(), "diagnostic-exports");
+        if (!cache.isDirectory() && !cache.mkdirs() && !cache.isDirectory()) {
+            throw new IOException("Cannot create diagnostic export folder: " + cache);
         }
+        File zipFile = File.createTempFile("openxray_logs_", ".zip", cache);
+        StringBuilder inventory = new StringBuilder("Archive created (Unix ms): ")
+                .append(System.currentTimeMillis()).append('\n');
+        byte[] copyBuffer = new byte[64 * 1024];
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                new java.io.BufferedOutputStream(new java.io.FileOutputStream(zipFile)))) {
+            addTextToZip(zos, "openxray_report.txt", report);
+            File launcherDir = AppLog.launcherLogDirectory(this);
+            String[] appLogs = {"openxray_app.log", "openxray_app.log.bkp",
+                    "openxray_logcat.log", "openxray_logcat.log.bkp"};
+            for (String name : appLogs) {
+                addToZip(zos, new File(launcherDir, name), "launcher/" + name, inventory, copyBuffer);
+            }
+            if (logDir != null && !logDir.equals(launcherDir)) {
+                inventory.append("Game log folder: ").append(logDir.getAbsolutePath()).append('\n');
+                for (String name : appLogs) {
+                    addToZip(zos, new File(logDir, name), name, inventory, copyBuffer);
+                }
+                for (String name : new String[]{"frame_trace.log", "frame_trace.log.bkp",
+                        "fsgame.ltx", "openxray_session.marker", "openxray_session.marker.bkp"}) {
+                    addToZip(zos, new File(logDir, name), name, inventory, copyBuffer);
+                }
+                File engineLog = AppLog.findEngineLog(logDir);
+                if (engineLog != null) {
+                    addToZip(zos, engineLog, engineLog.getName(), inventory, copyBuffer);
+                    File bkp = new File(engineLog.getParentFile(),
+                            engineLog.getName().replaceAll("(?i)\\.log$", ".bkp"));
+                    addToZip(zos, bkp, bkp.getName(), inventory, copyBuffer);
+                }
+                for (File profile : AppLog.findRecentGpuProfiles(logDir)) {
+                    addToZip(zos, profile, "_appdata_/logs/" + profile.getName(), inventory, copyBuffer);
+                }
+                addToZip(zos, new File(logDir, "_appdata_/user.ltx"), "user.ltx", inventory, copyBuffer);
+            }
+            addTextToZip(zos, "log-files.txt", inventory.toString());
+        } catch (IOException | RuntimeException error) {
+            zipFile.delete();
+            throw error;
+        }
+        return zipFile;
+    }
+
+    private static void addTextToZip(java.util.zip.ZipOutputStream zos, String entryName, String text)
+            throws IOException {
+        zos.putNextEntry(new java.util.zip.ZipEntry(entryName));
+        zos.write(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         zos.closeEntry();
     }
 
-    // Reads a logcat buffer without -f. Returns null when the app is not
-    // allowed to read it (crash buffer needs READ_LOGS on modern Android).
-    private String readLogcatBuffer(String buffer) {
+    private static void addToZip(java.util.zip.ZipOutputStream zos, File f, String entryName,
+                                 StringBuilder inventory, byte[] buffer) throws IOException {
+        FileInputStream input;
+        long modified;
         try {
-            ProcessBuilder pb = new ProcessBuilder("logcat", "-b", buffer, "-d", "-v", "threadtime", "-t", "80");
-            Process p = pb.start();
-            StringBuilder sb = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(
-                    new java.io.InputStreamReader(p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line).append('\n');
-                }
-            }
-            p.waitFor();
-            return sb.toString().trim();
-        } catch (Exception e) {
-            return null;
+            if (!f.isFile()) return;
+            modified = f.lastModified();
+            input = new FileInputStream(f);
+        } catch (IOException | SecurityException error) {
+            inventory.append(entryName).append(": unreadable: ").append(error.getMessage()).append('\n');
+            return;
         }
+
+        long copied = 0;
+        try (FileInputStream source = input) {
+            java.util.zip.ZipEntry entry = new java.util.zip.ZipEntry(entryName);
+            if (modified > 0) entry.setTime(modified);
+            zos.putNextEntry(entry);
+            for (;;) {
+                final int size;
+                try {
+                    size = source.read(buffer);
+                } catch (IOException error) {
+                    inventory.append(entryName).append(": partial read: ").append(error.getMessage()).append('\n');
+                    break;
+                }
+                if (size < 0) break;
+                zos.write(buffer, 0, size);
+                copied += size;
+            }
+            zos.closeEntry();
+        }
+        inventory.append(entryName).append(": copied ").append(copied)
+                .append(" bytes, file modified (Unix ms): ").append(modified).append('\n');
     }
 
     private String readLastLines(File file, int maxLines) {
