@@ -9,8 +9,10 @@ import android.os.Build;
 import android.os.Environment;
 
 import java.io.BufferedReader;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
@@ -389,7 +391,7 @@ public final class CrashReporter {
             return true;
         }
         // Engine FATALs (R_ASSERT / CHECK_OR_EXIT) live only in its own log.
-        File engineFile = pickNewer(info.engineLog, info.engineLogBkp, info.markerTime);
+        File engineFile = findSessionEngineLog(info);
         if (info.assertText == null && engineFile != null) {
             info.assertText = extractAssertBlock(engineFile);
         }
@@ -539,10 +541,17 @@ public final class CrashReporter {
 
         // Logcat can be empty when Android restricts the crash buffer.
         // Keep the engine's evidence in the report independently of Logcat.
-        File engineFile = pickNewer(info.engineLog, info.engineLogBkp, info.markerTime);
+        File engineFile = findSessionEngineLog(info);
         if (engineFile != null) {
             sb.append("\n===== NATIVE ENGINE (").append(engineFile.getName()).append(") =====\n");
             for (String line : readTailLines(engineFile, 90, 12000)) sb.append(line).append('\n');
+        } else if (hasSessionIdentity(info)) {
+            sb.append("\n===== NATIVE ENGINE =====\n(no native log matched the session marker)\n");
+        }
+        if (hasSessionIdentity(info)) {
+            File trace = findSessionFrameTrace(info);
+            sb.append("Frame trace matching the session: ")
+                    .append(trace == null ? "(unavailable)" : trace.getName()).append('\n');
         }
 
         // Logcat only. AppLog duplicates everything into logcat via Log.i/e, and the
@@ -841,25 +850,24 @@ public final class CrashReporter {
         }
     }
 
-    /**
-     * Picks the log that belongs to the crashed session.
-     *
-     * <p>The marker that proves the crash was written by the session that opened
-     * the <em>current</em> log files, so on paper the current file is always the
-     * right one. In practice it is not: the launcher and the game log into
-     * different directories, and a log file that was never re-created after the
-     * session started is simply an old leftover. Such a file is non-empty and
-     * "newer" by name only, and shipping it silently hid a two-hour-old crash
-     * in a fresh report.</p>
-     *
-     * <p>So the choice is made on wall-clock instead: a log written during or
-     * after the session started belongs to it. When nothing matches, the caller
-     * gets null and says so in the report rather than sending stale evidence.</p>
-     */
-    private static File pickNewer(File current, File previous, long markerTime) {
-        if (belongsToSession(current, markerTime)) return current;
-        if (belongsToSession(previous, markerTime)) return previous;
+    static File findSessionEngineLog(CrashInfo info) {
+        if (hasSessionIdentity(info)) {
+            String header = AppLog.sessionHeader(info.sessionPid, info.logStartedAt);
+            return AppLog.findEngineLog(info.logDir, true, file -> hasSessionHeader(file, header));
+        }
+        // Older builds have no session header.
+        if (belongsToSession(info.engineLog, info.markerTime)) return info.engineLog;
+        if (belongsToSession(info.engineLogBkp, info.markerTime)) return info.engineLogBkp;
         return null;
+    }
+
+    static File findSessionFrameTrace(CrashInfo info) {
+        if (!hasSessionIdentity(info) || info.logDir == null) return null;
+        String header = AppLog.sessionHeader(info.sessionPid, info.logStartedAt);
+        File trace = new File(info.logDir, "frame_trace.log");
+        if (hasSessionHeader(trace, header)) return trace;
+        File backup = new File(info.logDir, "frame_trace.log.bkp");
+        return hasSessionHeader(backup, header) ? backup : null;
     }
 
     private static File pickJavaLog(File current, File previous, CrashInfo info, boolean logcat) {
@@ -870,11 +878,25 @@ public final class CrashReporter {
     private static boolean belongsToJavaSession(File file, CrashInfo info, boolean logcat) {
         if (file == null || !file.isFile() || file.length() == 0) return false;
         if (logcat && !AppLog.hasLogcatRecords(file)) return false;
-        if (info.logStartedAt <= 0 || info.sessionPid <= 0) {
+        if (!hasSessionIdentity(info)) {
             return belongsToSession(file, info.markerTime);
         }
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            return AppLog.sessionHeader(info.sessionPid, info.logStartedAt).equals(reader.readLine());
+        return hasSessionHeader(file, AppLog.sessionHeader(info.sessionPid, info.logStartedAt));
+    }
+
+    private static boolean hasSessionIdentity(CrashInfo info) {
+        return info.logStartedAt > 0 && info.sessionPid > 0;
+    }
+
+    private static boolean hasSessionHeader(File file, String header) {
+        byte[] expected = header.getBytes(StandardCharsets.UTF_8);
+        if (!file.isFile() || file.length() <= expected.length) return false;
+        try (InputStream input = new BufferedInputStream(new FileInputStream(file))) {
+            for (byte value : expected) {
+                if (input.read() != (value & 0xff)) return false;
+            }
+            int end = input.read();
+            return end == '\r' || end == '\n';
         } catch (IOException | SecurityException ignored) {
             return false;
         }

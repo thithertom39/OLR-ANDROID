@@ -219,7 +219,7 @@ public class LauncherActivity extends AppCompatActivity {
             if (info.exitEvidence != null) msg.append("\nThe ZIP includes the system trace when available.");
             b.setMessage(msg.toString());
             b.setPositiveButton("Share Zip", (d, w) -> shareLogsZip(info.logDir, info.exitEvidence,
-                    () -> CrashReporter.buildReport(info, this, false)));
+                    () -> CrashReporter.buildReport(info, this, false), info));
         }
         b.setNeutralButton("Copy logs", (d, w) -> copyCrashLogs(info));
         b.setNegativeButton("Skip", (d, w) -> CrashReporter.consumePendingCrash(info));
@@ -1281,7 +1281,7 @@ public class LauncherActivity extends AppCompatActivity {
         androidx.appcompat.app.AlertDialog.Builder builder = new AlertDialog.Builder(this)
             .setTitle("OpenXRay Logs")
             .setView(sv)
-            .setPositiveButton("Share Zip", (dialog, which) -> shareLogsZip(logDir, exit, () -> content));
+            .setPositiveButton("Share Zip", (dialog, which) -> shareLogsZip(logDir, exit, () -> content, null));
 
         // Diagnostics upload for "broken but not crashing" reports. Consumes no
         // crash marker: a pending crash stays reportable afterwards.
@@ -1293,11 +1293,12 @@ public class LauncherActivity extends AppCompatActivity {
         builder.show();
     }
 
-    private void shareLogsZip(File logDir, CrashReporter.PlatformExit exit, Supplier<String> report) {
+    private void shareLogsZip(File logDir, CrashReporter.PlatformExit exit, Supplier<String> report,
+                              CrashReporter.CrashInfo session) {
         new Thread(() -> {
             try {
                 AppLog.flush();
-                File zipFile = createLogsZip(logDir, exit, report.get());
+                File zipFile = createLogsZip(logDir, exit, report.get(), session);
                 Uri uri = androidx.core.content.FileProvider.getUriForFile(
                         this, getPackageName() + ".fileprovider", zipFile);
                 runOnUiThread(() -> {
@@ -1317,7 +1318,8 @@ public class LauncherActivity extends AppCompatActivity {
         }, "LogArchiveExport").start();
     }
 
-    private File createLogsZip(File logDir, CrashReporter.PlatformExit exit, String report) throws IOException {
+    private File createLogsZip(File logDir, CrashReporter.PlatformExit exit, String report,
+                               CrashReporter.CrashInfo session) throws IOException {
         File cache = new File(getCacheDir(), "diagnostic-exports");
         if (!cache.isDirectory() && !cache.mkdirs() && !cache.isDirectory()) {
             throw new IOException("Cannot create diagnostic export folder: " + cache);
@@ -1345,11 +1347,24 @@ public class LauncherActivity extends AppCompatActivity {
                     addToZip(zos, new File(logDir, name), name, inventory, copyBuffer);
                 }
                 File engineLog = AppLog.findEngineLog(logDir);
+                File engineBackup = null;
                 if (engineLog != null) {
                     addToZip(zos, engineLog, engineLog.getName(), inventory, copyBuffer);
-                    File bkp = new File(engineLog.getParentFile(),
+                    engineBackup = new File(engineLog.getParentFile(),
                             engineLog.getName().replaceAll("(?i)\\.log$", ".bkp"));
-                    addToZip(zos, bkp, bkp.getName(), inventory, copyBuffer);
+                    addToZip(zos, engineBackup, engineBackup.getName(), inventory, copyBuffer);
+                }
+                if (session != null) {
+                    File matched = CrashReporter.findSessionEngineLog(session);
+                    if (matched != null) {
+                        inventory.append("Native log selected for report: ").append(matched.getName()).append('\n');
+                        if (!matched.equals(engineLog) && !matched.equals(engineBackup)) {
+                            addToZip(zos, matched, "reported-session/" + matched.getName(), inventory, copyBuffer);
+                        }
+                    }
+                    File trace = CrashReporter.findSessionFrameTrace(session);
+                    if (trace != null)
+                        inventory.append("Frame trace matching the session: ").append(trace.getName()).append('\n');
                 }
                 for (File profile : AppLog.findRecentGpuProfiles(logDir)) {
                     addToZip(zos, profile, "_appdata_/logs/" + profile.getName(), inventory, copyBuffer);

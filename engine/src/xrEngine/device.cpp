@@ -53,6 +53,7 @@ using namespace xray;
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <pthread.h>
@@ -64,7 +65,6 @@ using namespace xray;
 #include <sys/ucontext.h>
 #include <sys/stat.h>
 #include <dirent.h>
-#include <stdlib.h>
 #include <errno.h>
 
 #include "frame_trace.h"
@@ -728,7 +728,14 @@ void install()
             canOpen = rename(g_ftf_path, backup) == 0;
         }
         if (canOpen)
+        {
             g_ftf = fopen(g_ftf_path, "w");
+            if (const auto startedAt = std::getenv("OPENXRAY_ANDROID_SESSION_START_MS"); g_ftf && startedAt && *startedAt)
+            {
+                fprintf(g_ftf, "[OpenXRay session] started_ms=%s pid=%d\n", startedAt, static_cast<int>(getpid()));
+                fflush(g_ftf);
+            }
+        }
         else
             Msg("[ft] Could not preserve the previous frame trace at '%s': %s", g_ftf_path, strerror(errno));
     }

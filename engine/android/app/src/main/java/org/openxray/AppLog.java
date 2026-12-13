@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 public class AppLog {
@@ -321,6 +322,10 @@ public class AppLog {
      * fsgame.ltx routes it to _appdata_/logs; retain the legacy mode-root layout.
      */
     public static File findEngineLog(File dir) {
+        return findEngineLog(dir, false, file -> true);
+    }
+
+    static File findEngineLog(File dir, boolean includeBackups, Predicate<File> matches) {
         if (dir == null || !dir.isDirectory()) {
             return null;
         }
@@ -328,12 +333,13 @@ public class AppLog {
         for (File logDir : new File[]{new File(dir, "_appdata_/logs"), dir}) {
             File[] logs = logDir.listFiles((d, name) -> {
                 String lower = name.toLowerCase(Locale.US);
-                return lower.startsWith("openxray") && lower.endsWith(".log")
-                        && !lower.equals(APP_LOG_NAME) && !lower.equals(LOGCAT_LOG_NAME);
+                return lower.startsWith("openxray") && (lower.endsWith(".log") || (includeBackups && lower.endsWith(".bkp")))
+                        && !lower.equals(APP_LOG_NAME) && !lower.equals(LOGCAT_LOG_NAME)
+                        && !lower.equals(APP_LOG_NAME + ".bkp") && !lower.equals(LOGCAT_LOG_NAME + ".bkp");
             });
             if (logs == null) continue;
             for (File f : logs) {
-                if (f.isFile() && (newest == null || f.lastModified() > newest.lastModified())) {
+                if (f.isFile() && (newest == null || f.lastModified() > newest.lastModified()) && matches.test(f)) {
                     newest = f;
                 }
             }

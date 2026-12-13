@@ -8,6 +8,8 @@
 
 #ifdef __ANDROID__
 #include <android/log.h>
+#include <cstdlib>
+#include <unistd.h>
 #endif
 
 #if defined(__ANDROID__) && !defined(DEBUG)
@@ -298,6 +300,10 @@ void CreateLog(bool nl)
 
     if (const auto w = FS.w_open(log_file_name))
     {
+#ifdef __ANDROID__
+        if (const auto startedAt = std::getenv("OPENXRAY_ANDROID_SESSION_START_MS"); startedAt && *startedAt)
+            w->w_printf("[OpenXRay session] started_ms=%s pid=%d\r\n", startedAt, static_cast<int>(getpid()));
+#endif
         for (u32 it = 0; it < LogFile.size(); it++)
         {
             cpcstr s = LogFile[it].c_str();

@@ -42,6 +42,7 @@ public class OpenXRayActivity extends SDLActivity {
     private final Object mInitLock = new Object();
     private boolean mGameDataReady = false;
     private boolean mInitStarted = false;
+    private long mGameStartedAt;
     private View mLoadingOverlay;
     private boolean mUnlockFps;
     private SurfaceHolder.Callback mRefreshRateCallback;
@@ -162,14 +163,14 @@ public class OpenXRayActivity extends SDLActivity {
         String path = (intent != null && intent.hasExtra("extra_game_path")) 
             ? intent.getStringExtra("extra_game_path") 
             : null;
-        long startedAt = System.currentTimeMillis();
-        AppLog.init(this, path, startedAt);
+        mGameStartedAt = System.currentTimeMillis();
+        AppLog.init(this, path, mGameStartedAt);
         LifecycleTrace.record(this, "onCreate");
         AppLog.i("Activity", "OpenXRayActivity onCreate started");
         // From here on the process is expected to die abnormally sometimes.
         // The marker is only removed in onDestroy, so whatever survives until
         // the next launcher start is what CrashReporter treats as a crash.
-        CrashReporter.markGameStarted(this, path, startedAt);
+        CrashReporter.markGameStarted(this, path, mGameStartedAt);
 
         String[] args = getArguments();
         mUnlockFps = Arrays.asList(args).contains("-unlock_fps");
@@ -410,6 +411,12 @@ public class OpenXRayActivity extends SDLActivity {
             AppLog.flush();
             showGameDataError(new IOException("Cannot pass the game directory " + gameDirectory + ": " + e.getMessage(), e));
             return;
+        }
+        try {
+            android.system.Os.unsetenv("OPENXRAY_ANDROID_SESSION_START_MS");
+            android.system.Os.setenv("OPENXRAY_ANDROID_SESSION_START_MS", Long.toString(mGameStartedAt), true);
+        } catch (android.system.ErrnoException e) {
+            AppLog.w("Activity", "Could not pass the native log session: " + e.getMessage());
         }
         hideLoadingOverlay();
         synchronized (mInitLock) {
