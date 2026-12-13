@@ -957,7 +957,7 @@ public class LauncherActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        AppLog.resumeCapture();
+        AppLog.resumeCapture(this);
         checkGamePathStatus();
         LifecycleTrace.record(this, "onResume");
         updateRenderBackendStatus();

@@ -162,13 +162,14 @@ public class OpenXRayActivity extends SDLActivity {
         String path = (intent != null && intent.hasExtra("extra_game_path")) 
             ? intent.getStringExtra("extra_game_path") 
             : null;
-        AppLog.init(this, path);
+        long startedAt = System.currentTimeMillis();
+        AppLog.init(this, path, startedAt);
         LifecycleTrace.record(this, "onCreate");
         AppLog.i("Activity", "OpenXRayActivity onCreate started");
         // From here on the process is expected to die abnormally sometimes.
         // The marker is only removed in onDestroy, so whatever survives until
         // the next launcher start is what CrashReporter treats as a crash.
-        CrashReporter.markGameStarted(this, path);
+        CrashReporter.markGameStarted(this, path, startedAt);
 
         String[] args = getArguments();
         mUnlockFps = Arrays.asList(args).contains("-unlock_fps");
@@ -358,7 +359,7 @@ public class OpenXRayActivity extends SDLActivity {
         AppLog.close();
         // The underlying launcher may already have resumed before onDestroy.
         // Keep Java crash logging available after native/logcat teardown.
-        AppLog.resumeCapture();
+        AppLog.resumeCapture(this);
     }
 
     @Override

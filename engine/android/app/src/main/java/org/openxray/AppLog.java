@@ -7,6 +7,8 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Environment;
+import android.system.ErrnoException;
+import android.system.Os;
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -23,6 +25,10 @@ import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.regex.Pattern;
 
 public class AppLog {
 
@@ -32,35 +38,23 @@ public class AppLog {
 
     private static final Object sLock = new Object();
     private static BufferedWriter sAppLogWriter = null;
-    private static File sCurrentLogDir = null;
+    private static volatile File sCurrentLogDir = null;
     private static boolean sInitialized = false;
     private static Thread.UncaughtExceptionHandler sExceptionHandler;
 
-    private static Process sLogcatProcess = null;
-    private static Thread sLogcatThread = null;
-    private static volatile boolean sLogcatRunning = false;
-    /** Directory the running capture is bound to; a different one forces a restart. */
-    private static volatile File sLogcatDir = null;
+    private static final ExecutorService sLogcatExecutor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "LogcatCaptureThread");
+        thread.setDaemon(true);
+        return thread;
+    });
+    private static LogcatCapture sLogcatCapture;
+    private static Future<?> sLogcatTask;
 
-    /** Tears the logcat capture down so a new directory can be bound. */
     private static void stopLogcatCapture() {
-        sLogcatRunning = false;
-        sLogcatDir = null;
-        if (sLogcatProcess != null) {
-            try {
-                sLogcatProcess.destroy();
-            } catch (Exception ignored) {}
-            sLogcatProcess = null;
-        }
-        // The writer flushes on every line, so a short join is enough to release
-        // the old file handle before the new capture rotates it.
-        Thread t = sLogcatThread;
-        if (t != null && t != Thread.currentThread()) {
-            try {
-                t.join(500);
-            } catch (InterruptedException ignored) {}
-        }
-        sLogcatThread = null;
+        if (sLogcatCapture != null) sLogcatCapture.stop();
+        if (sLogcatTask != null) sLogcatTask.cancel(false);
+        sLogcatCapture = null;
+        sLogcatTask = null;
     }
 
     private static final Object sDateFormatLock = new Object();
@@ -79,6 +73,10 @@ public class AppLog {
      * Rotates existing logs to .bkp and starts the app log and logcat monitor.
      */
     public static void init(Context context, String customPath) {
+        init(context, customPath, 0);
+    }
+
+    static void init(Context context, String customPath, long gameStartedAt) {
         synchronized (sLock) {
             File logDir = resolveLogDirectory(context, customPath);
             if (logDir == null) {
@@ -87,24 +85,18 @@ public class AppLog {
             }
 
             // If already initialized for this same directory, do nothing
-            if (sInitialized && sCurrentLogDir != null && sCurrentLogDir.equals(logDir)) {
+            if (gameStartedAt == 0 && sInitialized && logDir.equals(sCurrentLogDir)) {
                 return;
             }
 
+            stopLogcatCapture();
+            sInitialized = false;
             sCurrentLogDir = logDir;
+            final long startedAt = gameStartedAt == 0 ? System.currentTimeMillis() : gameStartedAt;
 
             try {
                 if (!logDir.exists()) {
                     logDir.mkdirs();
-                }
-
-                File appLogFile = new File(logDir, APP_LOG_NAME);
-                if (appLogFile.exists() && appLogFile.length() > 0) {
-                    File bkp = new File(logDir, APP_LOG_NAME + ".bkp");
-                    if (bkp.exists()) {
-                        bkp.delete();
-                    }
-                    appLogFile.renameTo(bkp);
                 }
 
                 if (sAppLogWriter != null) {
@@ -112,18 +104,34 @@ public class AppLog {
                         sAppLogWriter.flush();
                         sAppLogWriter.close();
                     } catch (Exception ignored) {}
+                    sAppLogWriter = null;
                 }
 
+                File appLogFile = new File(logDir, APP_LOG_NAME);
+                rotateLog(appLogFile);
                 sAppLogWriter = new BufferedWriter(new FileWriter(appLogFile, false));
+                sAppLogWriter.write(sessionHeader(android.os.Process.myPid(), startedAt));
+                sAppLogWriter.newLine();
                 sInitialized = true;
 
                 installUncaughtExceptionHandler();
                 writeSystemHeader(context, logDir);
-                startLogcatCapture(logDir);
+                sLogcatCapture = new LogcatCapture(logDir, startedAt);
+                sLogcatTask = sLogcatExecutor.submit(sLogcatCapture);
 
             } catch (Exception e) {
                 Log.e(TAG, "Error initializing AppLog: " + e.getMessage(), e);
             }
+        }
+    }
+
+    static String sessionHeader(int pid, long startedAt) {
+        return "[OpenXRay session] started_ms=" + startedAt + " pid=" + pid;
+    }
+
+    private static void rotateLog(File file) throws ErrnoException {
+        if (file.isFile() && file.length() > 0) {
+            Os.rename(file.getAbsolutePath(), file.getAbsolutePath() + ".bkp");
         }
     }
 
@@ -359,84 +367,100 @@ public class AppLog {
         }
     }
 
-    /**
-     * Starts (or rebinds) the logcat capture.
-     *
-     * <p>The launcher and the game log into <em>different</em> directories
-     * ({@code <game_path>} vs {@code <game_path>/<mode>}), and both call
-     * {@link #init} in the same process. A plain "already running" guard meant
-     * the first caller won: the launcher's {@code init} started the capture for
-     * its own directory, the game's {@code init} was then silently skipped, and
-     * {@code <game>/<mode>/openxray_logcat.log} was never written again. Crash
-     * reports then kept shipping a frozen log from an older run.</p>
-     *
-     * <p>So the capture is bound to a directory, and a different directory tears
-     * the old one down and starts fresh.</p>
-     */
-    private static void startLogcatCapture(File logDir) {
-        if (sLogcatRunning) {
-            if (logDir.equals(sLogcatDir)) {
-                return;
+    private static final Pattern LOGCAT_RECORD =
+            Pattern.compile("^\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2}\\.\\d+\\s+\\d+\\s+\\d+\\s+[VDIWEFS]\\s");
+
+    static boolean hasLogcatRecords(File file) {
+        try {
+            return readLogcatRecords(file);
+        } catch (java.io.IOException | SecurityException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean readLogcatRecords(File file) throws java.io.IOException {
+        if (file == null || !file.isFile()) return false;
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            for (int i = 0; i < 16; i++) {
+                String line = reader.readLine();
+                if (line == null) return false;
+                if (LOGCAT_RECORD.matcher(line).lookingAt()) return true;
             }
-            stopLogcatCapture();
+        }
+        return false;
+    }
+
+    private static final class LogcatCapture implements Runnable {
+        private final File file;
+        private final long startedAt;
+        private volatile boolean stopped;
+        private Process process;
+
+        LogcatCapture(File logDir, long startedAt) {
+            this.file = new File(logDir, LOGCAT_LOG_NAME);
+            this.startedAt = startedAt;
         }
 
-        File logcatFile = new File(logDir, LOGCAT_LOG_NAME);
-        if (logcatFile.exists() && logcatFile.length() > 0) {
-            File bkp = new File(logDir, LOGCAT_LOG_NAME + ".bkp");
-            if (bkp.exists()) {
-                bkp.delete();
-            }
-            logcatFile.renameTo(bkp);
+        synchronized void stop() {
+            stopped = true;
+            if (process != null) process.destroy();
         }
 
-        sLogcatRunning = true;
-        sLogcatDir = logDir;
-        sLogcatThread = new Thread(() -> {
-            BufferedWriter writer = null;
-            BufferedReader reader = null;
+        @Override
+        public void run() {
+            if (stopped) return;
+            Process launched = null;
             try {
-                writer = new BufferedWriter(new FileWriter(logcatFile, false));
-                writer.write("=== OpenXRay Real-Time Logcat Capture Started: " + formatTimestamp(new Date()) + " ===\n\n");
-                writer.flush();
-
                 int myPid = android.os.Process.myPid();
-                ProcessBuilder pb;
-                try {
-                    // Filter by PID to capture all app & native output
-                    pb = new ProcessBuilder("logcat", "-v", "threadtime", "--pid=" + myPid);
-                    sLogcatProcess = pb.start();
-                } catch (Exception e) {
-                    // Fallback to tag-based if --pid fails
-                    pb = new ProcessBuilder("logcat", "-v", "threadtime");
-                    sLogcatProcess = pb.start();
+                String since = String.format(Locale.US, "%d.%03d", startedAt / 1000, startedAt % 1000);
+                launched = new ProcessBuilder("logcat", "-v", "threadtime", "-T", since, "--pid=" + myPid)
+                        .redirectErrorStream(true)
+                        .start();
+                synchronized (this) {
+                    if (stopped) return;
+                    process = launched;
                 }
 
-                reader = new BufferedReader(new InputStreamReader(sLogcatProcess.getInputStream()));
-                String line;
-                while (sLogcatRunning && (line = reader.readLine()) != null) {
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(launched.getInputStream()))) {
+                    String line;
+                    String captureError = null;
+                    while (!stopped && (line = reader.readLine()) != null) {
+                        if (LOGCAT_RECORD.matcher(line).lookingAt()) {
+                            writeCapture(reader, line, myPid);
+                            return;
+                        }
+                        if (!line.isEmpty() && !line.startsWith("---------")) captureError = line;
+                    }
+                    if (!stopped) Log.w(TAG, "Logcat capture produced no records"
+                            + (captureError == null ? "" : ": " + captureError));
+                }
+            } catch (Exception e) {
+                if (!stopped) Log.w(TAG, "Logcat capture stopped: " + e.getMessage());
+            } finally {
+                if (launched != null) launched.destroy();
+                synchronized (this) {
+                    process = null;
+                }
+            }
+        }
+
+        private void writeCapture(BufferedReader reader, String firstLine, int pid)
+                throws java.io.IOException, ErrnoException {
+            if (stopped) return;
+            // This worker is serialized with later captures. Keep the old backup
+            // if the previous capture wrote a header without any logcat records.
+            if (readLogcatRecords(file)) rotateLog(file);
+            try (BufferedWriter writer = new BufferedWriter(new FileWriter(file, false))) {
+                writer.write(sessionHeader(pid, startedAt));
+                writer.newLine();
+                String line = firstLine;
+                do {
                     writer.write(line);
                     writer.newLine();
                     writer.flush();
-                }
-            } catch (Exception e) {
-                Log.w(TAG, "Logcat capture thread exited: " + e.getMessage());
-            } finally {
-                if (writer != null) {
-                    try {
-                        writer.flush();
-                        writer.close();
-                    } catch (Exception ignored) {}
-                }
-                if (reader != null) {
-                    try {
-                        reader.close();
-                    } catch (Exception ignored) {}
-                }
+                } while (!stopped && (line = reader.readLine()) != null);
             }
-        }, "LogcatCaptureThread");
-        sLogcatThread.setDaemon(true);
-        sLogcatThread.start();
+        }
     }
 
     public static void i(String tag, String message) {
@@ -503,12 +527,14 @@ public class AppLog {
      * Leave sInitialized false so the next game init keeps its usual rotation
      * and starts a fresh native logcat capture.
      */
-    public static void resumeCapture() {
+    public static void resumeCapture(Context context) {
         synchronized (sLock) {
-            if (sAppLogWriter != null || sCurrentLogDir == null) return;
+            if (sAppLogWriter != null) return;
+            File logDir = launcherLogDirectory(context);
             try {
-                sAppLogWriter = new BufferedWriter(new FileWriter(
-                        new File(sCurrentLogDir, APP_LOG_NAME), true));
+                if (!logDir.isDirectory() && !logDir.mkdirs() && !logDir.isDirectory()) return;
+                sAppLogWriter = new BufferedWriter(new FileWriter(new File(logDir, APP_LOG_NAME), true));
+                sCurrentLogDir = logDir;
                 installUncaughtExceptionHandler();
             } catch (Exception e) {
                 Log.e(TAG, "Could not resume launcher app log: " + e.getMessage(), e);
@@ -517,9 +543,8 @@ public class AppLog {
     }
 
     public static void close() {
-        stopLogcatCapture();
-        flush();
         synchronized (sLock) {
+            stopLogcatCapture();
             if (sAppLogWriter != null) {
                 try {
                     sAppLogWriter.close();

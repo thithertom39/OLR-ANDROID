@@ -79,6 +79,7 @@ public final class CrashReporter {
         public File engineLog;
         public File engineLogBkp;
         public long markerTime;
+        public long logStartedAt;
         public int sessionPid;
         public String platformExit;
         PlatformExit exitEvidence;
@@ -109,17 +110,18 @@ public final class CrashReporter {
     // ------------------------------------------------------------------ //
 
     /** Writes the "game is running" marker. Call right after AppLog.init(). */
-    public static void markGameStarted(Context context, String gamePath) {
+    public static void markGameStarted(Context context, String gamePath, long startedAt) {
         try {
             File dir = resolveDir(context, gamePath);
             if (dir == null) return;
             if (!dir.exists()) dir.mkdirs();
             File marker = new File(dir, MARKER_NAME);
             if (marker.exists()) preserveMarker(marker);
-            String stamp = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
+            String stamp = stamp(startedAt);
             String mode = gameMode(context);
             try (FileWriter w = new FileWriter(marker, false)) {
-                w.write(stamp + " mode=" + mode + " pid=" + android.os.Process.myPid() + "\n");
+                w.write(stamp + " mode=" + mode + " started_ms=" + startedAt
+                        + " pid=" + android.os.Process.myPid() + "\n");
             }
         } catch (Exception error) {
             AppLog.w("CrashReporter", "Could not start the session marker: " + error);
@@ -197,7 +199,9 @@ public final class CrashReporter {
                 CrashInfo info = collectLogs(markerDir);
                 info.sessionMarker = true;
                 info.markerTime = markerTime;
-                info.sessionPid = readSessionPid(new File(markerDir, MARKER_NAME));
+                File marker = new File(markerDir, MARKER_NAME);
+                info.sessionPid = readSessionPid(marker);
+                info.logStartedAt = readSessionStart(marker);
                 info.exitEvidence = findPlatformExit(context, info.sessionPid, markerTime, Long.MAX_VALUE);
                 info.platformExit = info.exitEvidence == null ? null : info.exitEvidence.description;
                 findCrashLine(info);
@@ -226,6 +230,24 @@ public final class CrashReporter {
             }
         } catch (java.io.IOException | NumberFormatException e) {
             AppLog.w("CrashReporter", "Could not read previous session PID: " + e);
+        }
+        return 0;
+    }
+
+    private static long readSessionStart(File marker) {
+        final String field = " started_ms=";
+        try (BufferedReader reader = new BufferedReader(new FileReader(marker))) {
+            String line = reader.readLine();
+            if (line != null) {
+                int index = line.lastIndexOf(field);
+                if (index >= 0) {
+                    int start = index + field.length();
+                    int end = line.indexOf(' ', start);
+                    return Long.parseLong(line.substring(start, end < 0 ? line.length() : end));
+                }
+            }
+        } catch (IOException | NumberFormatException e) {
+            AppLog.w("CrashReporter", "Could not read previous session start: " + e);
         }
         return 0;
     }
@@ -333,8 +355,8 @@ public final class CrashReporter {
         // Scan the session the marker came from first; only then the one before
         // it. Looking at the rotated logs first used to report "unknown" for a
         // perfectly diagnosable crash whenever the previous run exited cleanly.
-        File logcat = pickNewer(info.logcat, info.logcatBkp, info.markerTime);
-        File appLog = pickNewer(info.appLog, info.appLogBkp, info.markerTime);
+        File logcat = pickJavaLog(info.logcat, info.logcatBkp, info, true);
+        File appLog = pickJavaLog(info.appLog, info.appLogBkp, info, false);
 
         // The engine's assert block is the single most informative thing in the
         // log. Pull it out here, while the matching file is known, so it is still
@@ -365,7 +387,7 @@ public final class CrashReporter {
         }
         String engineLine = engineFile != null
             ? scanFileFor(engineFile,
-                    "FATAL ERROR", "stack overflow", "segmentation fault",
+                    "FATAL ERROR", "FATAL EXIT:", "stack overflow", "segmentation fault",
                     "application is aborting", "cannot open file")
             : null;
         if (engineLine != null) {
@@ -388,7 +410,8 @@ public final class CrashReporter {
         int start = -1;
         for (int i = tail.size() - 1; i >= 0; i--) {
             String l = tail.get(i);
-            if (l != null && (l.contains("FATAL ERROR") || l.contains("*** OpenXRay NATIVE CRASH"))) {
+            if (l != null && (l.contains("FATAL ERROR") || l.contains("FATAL EXIT:")
+                    || l.contains("*** OpenXRay NATIVE CRASH"))) {
                 start = i;
                 break;
             }
@@ -489,10 +512,13 @@ public final class CrashReporter {
         sb.append("report built  : ").append(stamp(System.currentTimeMillis())).append('\n');
         for (File f : new File[]{info.appLog, info.appLogBkp, info.logcat, info.logcatBkp}) {
             if (f == null || !f.exists()) continue;
+            boolean isLogcat = f == info.logcat || f == info.logcatBkp;
             String verdict;
-            if (info.markerTime <= 0) {
+            if (isLogcat && !AppLog.hasLogcatRecords(f)) {
+                verdict = "  <- NO logcat records";
+            } else if (info.markerTime <= 0) {
                 verdict = "  <- UNKNOWN session (no marker, cannot verify)";
-            } else if (belongsToSession(f, info.markerTime)) {
+            } else if (belongsToJavaSession(f, info, isLogcat)) {
                 verdict = "  <- crashed session";
             } else {
                 verdict = "  <- STALE, not this run";
@@ -515,7 +541,7 @@ public final class CrashReporter {
         // engine's Msg() stream lands there under the "OpenXRay" tag, so a single
         // section carries the engine trace plus the native crash/tombstone lines
         // that only logcat has.
-        File logcatFile = pickNewer(info.logcat, info.logcatBkp, info.markerTime);
+        File logcatFile = pickJavaLog(info.logcat, info.logcatBkp, info, true);
         sb.append("\n===== LOGCAT");
         if (logcatFile != null) sb.append(" (").append(logcatFile.getName()).append(")");
         sb.append(" =====\n");
@@ -525,11 +551,11 @@ public final class CrashReporter {
             // Never silently substitute an unrelated older log: a report that
             // looks complete but describes a different run is worse than one
             // that admits the gap.
-            sb.append("(NO logcat belongs to the crashed session).\n");
+            sb.append("(NO logcat records confirmed for the crashed session).\n");
             sb.append("session started: ").append(markerStamp(info)).append('\n');
             for (File candidate : new File[]{info.logcat, info.logcatBkp}) {
                 if (candidate != null && candidate.exists()) {
-                    sb.append("available but stale: ").append(candidate.getName())
+                    sb.append("available in ZIP: ").append(candidate.getName())
                       .append(" last written ").append(stamp(candidate.lastModified())).append('\n');
                 }
             }
@@ -807,8 +833,22 @@ public final class CrashReporter {
         return null;
     }
 
-    private static File pickNewer(File current, File previous) {
-        return pickNewer(current, previous, 0);
+    private static File pickJavaLog(File current, File previous, CrashInfo info, boolean logcat) {
+        if (belongsToJavaSession(current, info, logcat)) return current;
+        return belongsToJavaSession(previous, info, logcat) ? previous : null;
+    }
+
+    private static boolean belongsToJavaSession(File file, CrashInfo info, boolean logcat) {
+        if (file == null || !file.isFile() || file.length() == 0) return false;
+        if (logcat && !AppLog.hasLogcatRecords(file)) return false;
+        if (info.logStartedAt <= 0 || info.sessionPid <= 0) {
+            return belongsToSession(file, info.markerTime);
+        }
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            return AppLog.sessionHeader(info.sessionPid, info.logStartedAt).equals(reader.readLine());
+        } catch (IOException | SecurityException ignored) {
+            return false;
+        }
     }
 
     /**
