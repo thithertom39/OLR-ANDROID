@@ -22,6 +22,9 @@ import androidx.appcompat.app.AlertDialog;
 
 import org.libsdl.app.SDLActivity;
 
+import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.EOFException;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -29,6 +32,8 @@ import java.io.InputStream;
 import java.util.Arrays;
 
 public class OpenXRayActivity extends SDLActivity {
+
+    private static final Object GAME_DATA_WRITE_LOCK = new Object();
 
     private TouchOverlayView mTouchOverlay;
 
@@ -362,7 +367,10 @@ public class OpenXRayActivity extends SDLActivity {
         AppLog.i("Activity", "Preparing game data on background thread...");
         new Thread(() -> {
             try {
-                File gameDirectory = createGameDirectories();
+                File gameDirectory;
+                synchronized (GAME_DATA_WRITE_LOCK) {
+                    gameDirectory = createGameDirectories();
+                }
                 runOnUiThread(() -> completeGameInit(gameDirectory));
             } catch (IOException | SecurityException e) {
                 AppLog.e("FileSystem", "Could not prepare game data: " + e.getMessage(), e);
@@ -512,13 +520,13 @@ public class OpenXRayActivity extends SDLActivity {
                 }
                 File backup = new File(targetFsgame.getParentFile(), "fsgame.ltx.user.bak");
                 if (!backup.exists()) {
-                    writeFsgame(new AtomicFile(backup), current);
+                    writeAtomically(new AtomicFile(backup), current);
                     AppLog.i("FileSystem", "Previous fsgame.ltx (" + current.length
                             + " bytes) backed up as fsgame.ltx.user.bak");
                 }
             }
 
-            writeFsgame(target, bundled);
+            writeAtomically(target, bundled);
             AppLog.i("FileSystem", "Installed bundled fsgame.ltx (" + bundled.length + " bytes).");
         } catch (IOException e) {
             throw new IOException("Cannot install " + targetFsgame + ": " + e.getMessage(), e);
@@ -535,17 +543,60 @@ public class OpenXRayActivity extends SDLActivity {
         return out.toByteArray();
     }
 
-    private static void writeFsgame(AtomicFile file, byte[] data) throws IOException {
+    private static void writeAtomically(AtomicFile file, byte[] data) throws IOException {
+        writeAtomically(file, new ByteArrayInputStream(data));
+        if (!Arrays.equals(data, file.readFully())) {
+            throw new IOException("Could not confirm the write to " + file.getBaseFile());
+        }
+    }
+
+    private static void writeAtomically(AtomicFile file, InputStream data) throws IOException {
         FileOutputStream output = file.startWrite();
+        long written = 0;
         try {
-            output.write(data);
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = data.read(buffer)) != -1) {
+                output.write(buffer, 0, read);
+                written += read;
+            }
             file.finishWrite(output);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
             file.failWrite(output);
             throw e;
         }
-        if (!Arrays.equals(data, file.readFully())) {
+        if (!file.getBaseFile().isFile() || file.getBaseFile().length() != written) {
             throw new IOException("Could not confirm the write to " + file.getBaseFile());
+        }
+    }
+
+    private static boolean matchesInstalledAsset(AtomicFile file, byte[] bundled) throws IOException {
+        File installed = file.getBaseFile();
+        if (!installed.isFile() || installed.length() != bundled.length) return false;
+        byte[] current = new byte[bundled.length];
+        try (DataInputStream in = new DataInputStream(file.openRead())) {
+            in.readFully(current);
+            return in.read() == -1 && Arrays.equals(current, bundled);
+        } catch (EOFException e) {
+            return false;
+        }
+    }
+
+    private void extractAssetFile(String assetPath, File target) throws IOException {
+        if (target.isDirectory()) throw new IOException("A directory already exists at " + target);
+        String name = target.getName();
+        boolean managed = name.endsWith(".script") || name.endsWith(".vs") || name.endsWith(".ps")
+                || name.endsWith(".s") || name.endsWith(".h");
+        if (!managed && target.length() > 0) return;
+
+        AtomicFile destination = new AtomicFile(target);
+        try (InputStream in = getAssets().open(assetPath)) {
+            if (managed) {
+                byte[] bundled = readAll(in);
+                if (!matchesInstalledAsset(destination, bundled)) writeAtomically(destination, bundled);
+            } else {
+                writeAtomically(destination, in);
+            }
         }
     }
 
@@ -553,28 +604,14 @@ public class OpenXRayActivity extends SDLActivity {
         try {
             String[] files = getAssets().list(assetPath);
             if (files == null || files.length == 0) {
-                if (!targetDir.getParentFile().exists()) {
-                    targetDir.getParentFile().mkdirs();
+                File parent = targetDir.getParentFile();
+                if (parent != null && !parent.isDirectory() && !parent.mkdirs() && !parent.isDirectory()) {
+                    throw new IOException("Cannot create directory: " + parent);
                 }
-                boolean shouldExtract = !targetDir.exists() || targetDir.length() == 0 
-                        || targetDir.getName().endsWith(".script")
-                        || targetDir.getName().endsWith(".vs")
-                        || targetDir.getName().endsWith(".ps")
-                        || targetDir.getName().endsWith(".s")
-                        || targetDir.getName().endsWith(".h");
-                if (shouldExtract) {
-                    try (java.io.InputStream in = getAssets().open(assetPath);
-                         java.io.OutputStream out = new java.io.FileOutputStream(targetDir)) {
-                        byte[] buffer = new byte[8192];
-                        int read;
-                        while ((read = in.read(buffer)) != -1) {
-                            out.write(buffer, 0, read);
-                        }
-                    }
-                }
+                extractAssetFile(assetPath, targetDir);
             } else {
-                if (!targetDir.exists()) {
-                    targetDir.mkdirs();
+                if (!targetDir.isDirectory() && !targetDir.mkdirs() && !targetDir.isDirectory()) {
+                    throw new IOException("Cannot create directory: " + targetDir);
                 }
                 for (String file : files) {
                     extractAssetFolder(assetPath + "/" + file, new File(targetDir, file));
