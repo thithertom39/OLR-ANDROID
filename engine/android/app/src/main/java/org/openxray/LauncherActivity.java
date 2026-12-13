@@ -1060,10 +1060,6 @@ public class LauncherActivity extends AppCompatActivity {
         argsBuilder.append(buildProfileArguments(mEditCustomArgs.getText().toString(),
                 isDiagnosticProfile(), "native".equals(renderBackend))).append(" ");
 
-        if (!pathStr.isEmpty()) {
-            argsBuilder.append("-game_path \"").append(pathStr).append("\" ");
-        }
-
         if (isNewGame) {
             // No launcher difficulty selector: the game menu owns difficulty selection.
             argsBuilder.append("-difficulty gd_novice ");
@@ -1911,7 +1907,7 @@ public class LauncherActivity extends AppCompatActivity {
                     File nested = new File(folder, DATA_FOLDER);
                     if (!new File(folder, "gamedata.dbd1").isFile()
                             && new File(nested, "gamedata.dbd1").isFile()) folder = nested;
-                    if (!folder.isDirectory() || folder.getAbsolutePath().contains("\"")) {
+                    if (!folder.isDirectory()) {
                         showStorageProblem("The selected document provider did not give OLR an accessible local folder.");
                         return;
                     }

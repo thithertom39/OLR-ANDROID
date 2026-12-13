@@ -847,24 +847,32 @@ void CLocatorAPI::setup_fs_path(pcstr fs_name)
     else
     {
 #if defined(XR_PLATFORM_ANDROID)
-        pcstr customPathArg = strstr(Core.Params, "-game_path ");
-        if (customPathArg)
+        pcstr gameDirectory = std::getenv("OPENXRAY_ANDROID_GAME_PATH");
+        string512 argumentDirectory;
+        if (!gameDirectory || !*gameDirectory)
         {
-            string512 cpath;
-            char closingQuote[2];
-            const pcstr path = customPathArg + sizeof("-game_path ") - 1;
-            const bool parsed = path[0] == '"'
-                ? sscanf(path, "\"%511[^\"]%1[\"]", cpath, closingQuote) == 2
-                : sscanf(path, "%511s", cpath) == 1;
-            CHECK_OR_EXIT(parsed, "Invalid Android -game_path value");
-            const int changeDirectory = chdir(cpath);
+            gameDirectory = nullptr;
+            if (const pcstr customPathArg = strstr(Core.Params, "-game_path "))
+            {
+                char closingQuote[2];
+                const pcstr path = customPathArg + sizeof("-game_path ") - 1;
+                const bool parsed = path[0] == '"'
+                    ? sscanf(path, "\"%511[^\"]%1[\"]", argumentDirectory, closingQuote) == 2
+                    : sscanf(path, "%511s", argumentDirectory) == 1;
+                CHECK_OR_EXIT(parsed, "Invalid Android -game_path value");
+                gameDirectory = argumentDirectory;
+            }
+        }
+        if (gameDirectory)
+        {
+            const int changeDirectory = chdir(gameDirectory);
             const int changeError = errno;
             CHECK_OR_EXIT(changeDirectory == 0,
-                make_string("Cannot enter Android game directory '%s': %s", cpath, strerror(changeError)));
+                make_string("Cannot enter Android game directory '%s': %s", gameDirectory, strerror(changeError)));
             const char* currentDirectory = getcwd(full_current_directory, sizeof full_current_directory);
             const int cwdError = errno;
             CHECK_OR_EXIT(currentDirectory,
-                make_string("Cannot resolve Android game directory '%s': %s", cpath, strerror(cwdError)));
+                make_string("Cannot resolve Android game directory '%s': %s", gameDirectory, strerror(cwdError)));
         }
         else if (access("/sdcard/OpenXRay/fsgame.ltx", F_OK) == 0)
         {

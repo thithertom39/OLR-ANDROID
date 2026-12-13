@@ -362,19 +362,28 @@ public class OpenXRayActivity extends SDLActivity {
         AppLog.i("Activity", "Preparing game data on background thread...");
         new Thread(() -> {
             try {
-                createGameDirectories();
+                File gameDirectory = createGameDirectories();
+                runOnUiThread(() -> completeGameInit(gameDirectory));
             } catch (IOException | SecurityException e) {
                 AppLog.e("FileSystem", "Could not prepare game data: " + e.getMessage(), e);
                 AppLog.flush();
                 runOnUiThread(() -> showGameDataError(e));
-                return;
             }
-            runOnUiThread(this::completeGameInit);
         }, "GameDataInitThread").start();
     }
 
-    private void completeGameInit() {
+    private void completeGameInit(File gameDirectory) {
         if (isFinishing() || isDestroyed()) {
+            return;
+        }
+        try {
+            // SDL starts the native thread only after mGameDataReady is set.
+            // Pass the verified directory independently of custom arguments.
+            android.system.Os.setenv("OPENXRAY_ANDROID_GAME_PATH", gameDirectory.getPath(), true);
+        } catch (android.system.ErrnoException e) {
+            AppLog.e("FileSystem", "Could not pass the prepared game directory " + gameDirectory, e);
+            AppLog.flush();
+            showGameDataError(new IOException("Cannot pass the game directory " + gameDirectory + ": " + e.getMessage(), e));
             return;
         }
         hideLoadingOverlay();
@@ -443,11 +452,11 @@ public class OpenXRayActivity extends SDLActivity {
         }
     }
 
-    private void createGameDirectories() throws IOException {
+    private File createGameDirectories() throws IOException {
         Intent intent = getIntent();
         String path = intent != null ? intent.getStringExtra("extra_game_path") : null;
-        File dir = (path != null && !path.trim().isEmpty())
-                ? new File(path.trim()) : new File(defaultGameStorage(), "olr");
+        File dir = ((path != null && !path.trim().isEmpty())
+                ? new File(path.trim()) : new File(defaultGameStorage(), "olr")).getCanonicalFile();
         AppLog.i("FileSystem", "Target game directory: " + dir.getAbsolutePath());
         if (!dir.isDirectory() && !dir.mkdirs() && !dir.isDirectory()) {
             throw new IOException("Cannot create game directory: " + dir);
@@ -470,6 +479,7 @@ public class OpenXRayActivity extends SDLActivity {
         installFsgameConfig(resBase, new File(dir, "fsgame.ltx"));
         AppLog.i("FileSystem", "Asset check finished.");
         if (!"olr".equals(resBase)) verifyOverlayScripts(dir, gameMode, resBase);
+        return dir;
     }
 
     private File defaultGameStorage() {
