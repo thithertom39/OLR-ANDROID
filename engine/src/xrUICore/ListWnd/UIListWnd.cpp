@@ -181,6 +181,13 @@ void CUIListWnd::DetachChild(CUIWindow* pChild)
 
 void CUIListWnd::RemoveAll()
 {
+    // Repopulating the list must not select whatever replaces an old row.
+    m_iFocusedItem = -1;
+    m_iSelectedItem = -1;
+    m_iFocusedItemGroupID = -1;
+    m_iSelectedItemGroupID = -1;
+    m_bForceFocusedItem = false;
+
     if (m_ItemList.empty())
         return;
 

@@ -376,6 +376,30 @@ static xr_string patch_olr_save_dialog(std::string_view script)
     patched.replace(consoleBegin, getConsole.size(), "-- Deferred by the Android save bridge.");
     return patched;
 }
+
+static xr_string patch_olr_load_menu(std::string_view script)
+{
+    constexpr std::string_view method = "function main_menu:OnButton_load_clicked()";
+    constexpr std::string_view assignment = "self.load_dlg.owner = self";
+    const auto methodBegin = script.find(method);
+    if (methodBegin == std::string_view::npos)
+        return {};
+
+    const auto methodEnd = script.find("\nfunction ", methodBegin + method.size());
+    const auto owner = script.find(assignment, methodBegin + method.size());
+    if (owner >= methodEnd)
+        return {};
+
+    const auto branchEnd = script.find_first_not_of(" \t\r\n", owner + assignment.size());
+    if (branchEnd >= methodEnd || script.compare(branchEnd, 3, "end") != 0)
+        return {};
+
+    // The first opening fills the list in the dialog's constructor.
+    // Later openings reuse the dialog and need a fresh VFS snapshot.
+    xr_string patched(script.data(), script.size());
+    patched.insert(branchEnd, "elseif self.load_dlg.RefreshList then\n\t\tself.load_dlg:RefreshList()\n\t");
+    return patched;
+}
 #endif
 
 bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
@@ -392,13 +416,19 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
     std::string_view source(static_cast<LPCSTR>(l_tpFileReader->pointer()), l_tpFileReader->length());
 #ifdef XR_PLATFORM_ANDROID
     xr_string patched;
-    if (caNameSpaceName && !xr_strcmp(caNameSpaceName, "ui_save_dialog") && strstr(Core.Params, "-olr"))
+    if (caNameSpaceName && strstr(Core.Params, "-olr"))
     {
-        patched = patch_olr_save_dialog(source);
+        if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
+            patched = patch_olr_save_dialog(source);
+        else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
+            patched = patch_olr_load_menu(source);
         if (!patched.empty())
         {
             source = std::string_view(patched.data(), patched.size());
-            Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
+            if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
+                Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
+            else
+                Msg("* [olr-save] Refreshing reused load dialogs for %s", caScriptName);
         }
     }
 #endif
