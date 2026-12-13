@@ -31,6 +31,7 @@
 #include <luabind/class_info.hpp>
 
 #include <stdarg.h>
+#include <string_view>
 
 Flags32 g_LuaDebug;
 int g_LuaDumpDepth = 0;
@@ -349,6 +350,34 @@ lua_State* L, LPCSTR caBuffer, size_t tSize, LPCSTR caScriptName, LPCSTR caNameS
     return true;
 }
 
+#ifdef XR_PLATFORM_ANDROID
+static xr_string patch_olr_save_dialog(std::string_view script)
+{
+    constexpr std::string_view method = "function save_dialog:SaveFile(fileName)";
+    constexpr std::string_view getConsole = "local console = get_console()";
+    constexpr std::string_view executeSave = "console:execute(\"save \" .. fileName)";
+    const auto methodBegin = script.find(method);
+    if (methodBegin == std::string_view::npos)
+        return {};
+
+    const auto methodEnd = script.find("\nfunction ", methodBegin + method.size());
+    const auto consoleBegin = script.find(getConsole, methodBegin + method.size());
+    if (consoleBegin >= methodEnd)
+        return {};
+
+    const auto executeBegin = script.find_first_not_of(" \t\r\n", consoleBegin + getConsole.size());
+    if (executeBegin >= methodEnd || script.compare(executeBegin, executeSave.size(), executeSave) != 0)
+        return {};
+
+    // Keep the dialog's filename and overwrite checks. The existing
+    // CGamePersistent bridge runs the save after the Lua callback returns.
+    xr_string patched(script.data(), script.size());
+    patched.replace(executeBegin, executeSave.size(), "_G.pending_save_game = fileName");
+    patched.replace(consoleBegin, getConsole.size(), "-- Deferred by the Android save bridge.");
+    return patched;
+}
+#endif
+
 bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
 {
     int start = lua_gettop(lua());
@@ -360,8 +389,20 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
         return false;
     }
     strconcat(sizeof(l_caLuaFileName), l_caLuaFileName, "@", caScriptName);
-    if (!load_buffer(lua(), static_cast<LPCSTR>(l_tpFileReader->pointer()), l_tpFileReader->length(),
-        l_caLuaFileName, caNameSpaceName))
+    std::string_view source(static_cast<LPCSTR>(l_tpFileReader->pointer()), l_tpFileReader->length());
+#ifdef XR_PLATFORM_ANDROID
+    xr_string patched;
+    if (caNameSpaceName && !xr_strcmp(caNameSpaceName, "ui_save_dialog") && strstr(Core.Params, "-olr"))
+    {
+        patched = patch_olr_save_dialog(source);
+        if (!patched.empty())
+        {
+            source = std::string_view(patched.data(), patched.size());
+            Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
+        }
+    }
+#endif
+    if (!load_buffer(lua(), source.data(), source.size(), l_caLuaFileName, caNameSpaceName))
     {
         // VERIFY(lua_gettop(lua())>=4);
         // lua_pop(lua(), 4);
