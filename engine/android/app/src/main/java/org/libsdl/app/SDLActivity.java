@@ -686,7 +686,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     /**
      * Subclasses may defer the start of the native app thread until their own
      * background preparation has finished (e.g. extracting game assets on the
-     * first run). The default implementation is always ready.
+     * first run). The subclass must call handleNativeState on the UI thread
+     * when it is ready. The default implementation is always ready.
      */
     protected boolean isNativeStartReady() {
         return true;
@@ -727,12 +728,8 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
                     // Start up the C app thread and enable sensor input for the first time
                     // FIXME: Why aren't we enabling sensor input at start?
 
-                    // Subclasses (game ports) may still be preparing game data on a
-                    // background thread. Keep the main thread responsive and re-check
-                    // shortly instead of blocking — long synchronous prep would trip
-                    // watchdog / ANR detectors on some OEM builds (e.g. MIUI).
+                    // The subclass resumes this transition after preparing the game data.
                     if (mSingleton != null && !mSingleton.isNativeStartReady()) {
-                        mSingleton.commandHandler.postDelayed(SDLActivity::handleNativeState, 50L);
                         return;
                     }
 

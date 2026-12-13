@@ -56,6 +56,7 @@ public class LauncherActivity extends AppCompatActivity {
     private static final int STORAGE_ACTION_PLAY = 2;
     private static final int STORAGE_ACTION_NEW_GAME = 3;
     private int mPendingStorageAction;
+    private File mGameFolderBeingChecked;
 
     // Keep the tablet-tested fixes available without a pasted command line.
     private static final String NORMAL_LAUNCH_ARGS =
@@ -412,6 +413,7 @@ public class LauncherActivity extends AppCompatActivity {
             @Override public void onTextChanged(CharSequence s, int start, int count, int after) {}
             @Override
             public void afterTextChanged(Editable s) {
+                mGameFolderBeingChecked = null;
                 checkGamePathStatus();
             }
         });
@@ -943,6 +945,7 @@ public class LauncherActivity extends AppCompatActivity {
 
     @Override
     protected void onPause() {
+        mGameFolderBeingChecked = null;
         LifecycleTrace.record(this, "onPause");
         super.onPause();
     }
@@ -965,6 +968,11 @@ public class LauncherActivity extends AppCompatActivity {
     };
 
     private boolean checkGamePathStatus() {
+        if (mGameFolderBeingChecked != null) {
+            mTextPathStatus.setText("Checking game folder access…");
+            mBtnStartGame.setEnabled(false);
+            return false;
+        }
         refreshFxaaFromConfig();
         File dir = new File(mEditGamePath.getText().toString().trim());
         if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
@@ -994,6 +1002,7 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void launchGame(boolean isNewGame) {
+        if (mGameFolderBeingChecked != null) return;
         String pathStr = mEditGamePath.getText().toString().trim();
         File dir = new File(pathStr);
         if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
@@ -1006,13 +1015,36 @@ public class LauncherActivity extends AppCompatActivity {
             }
             return;
         }
+        mGameFolderBeingChecked = dir;
+        checkGamePathStatus();
+        new Thread(() -> {
+            Exception error = null;
+            try {
+                verifyGameFolderAccess(dir);
+            } catch (IOException | SecurityException e) {
+                error = e;
+            }
+            Exception accessError = error;
+            runOnUiThread(() -> finishGameFolderCheck(dir, isNewGame, accessError));
+        }, "GameFolderCheck").start();
+    }
+
+    private void finishGameFolderCheck(File dir, boolean isNewGame, Exception accessError) {
+        // Match the operation as the user may resubmit the same path while an older check finishes.
+        if (mGameFolderBeingChecked != dir || isFinishing() || isDestroyed()) return;
+        mGameFolderBeingChecked = null;
+        boolean ready = checkGamePathStatus();
+        if (accessError != null) {
+            showGameFolderAccessError(dir, accessError);
+            return;
+        }
+        if (!ready) return;
+
+        String pathStr = dir.getPath();
         try {
-            verifyGameFolderAccess(dir);
             prepareUserLtx(pathStr);
         } catch (IOException | SecurityException e) {
-            AppLog.e("Launcher", "Game folder access failed: " + dir
-                    + " (API " + Build.VERSION.SDK_INT + ")", e);
-            showStorageProblem("OLR cannot access the game folder.\n\n" + e.getMessage());
+            showGameFolderAccessError(dir, e);
             return;
         }
         savePreferences();
@@ -1113,6 +1145,12 @@ public class LauncherActivity extends AppCompatActivity {
         gameIntent.putExtra("extra_touch_smoothing", mSeekTouchSmoothing.getProgress());
 
         startActivity(gameIntent);
+    }
+
+    private void showGameFolderAccessError(File directory, Exception error) {
+        AppLog.e("Launcher", "Game folder access failed: " + directory
+                + " (API " + Build.VERSION.SDK_INT + ")", error);
+        showStorageProblem("OLR cannot access the game folder.\n\n" + error.getMessage());
     }
 
     private void showLogsDialog() {
