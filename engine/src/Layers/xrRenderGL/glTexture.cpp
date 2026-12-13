@@ -317,7 +317,7 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
-    bool requestBandedUpload = false;
+    size_t bandBufferLimit = 0;
     FastDxtKind streamDecode = FastDxtKind::None;
 
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
@@ -339,9 +339,15 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
         {
             bool streamDxt = strstr(Core.Params, "-gles_texture_stream_dxt") != nullptr;
 #ifdef XR_PLATFORM_ANDROID
-            // Reuse one decoded image for a cubemap or a 2D mip chain.
-            requestBandedUpload = strstr(Core.Params, "-gles_dxt_band_upload") != nullptr;
-            streamDxt |= requestBandedUpload || texture.target() == gli::TARGET_CUBE ||
+            // Bound temporary allocations for oversized software-decoded images.
+            const bool forceBandedUpload = strstr(Core.Params, "-gles_dxt_band_upload") != nullptr;
+            if (forceBandedUpload)
+                bandBufferLimit = 4 * 1024 * 1024;
+            else if (!strstr(Core.Params, "-gles_dxt_whole_mip"))
+                bandBufferLimit = 16 * 1024 * 1024;
+            const auto extent = texture.extent();
+            const bool oversizedImage = bandBufferLimit && u64(extent.x) * extent.y * 4 > bandBufferLimit;
+            streamDxt |= forceBandedUpload || oversizedImage || texture.target() == gli::TARGET_CUBE ||
                 (texture.target() == gli::TARGET_2D && texture.levels() > 1);
 #endif
             if (streamDxt && !strstr(Core.Params, "-gles_texture_full_dxt_decode") &&
@@ -494,10 +500,9 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
     // GLI stores narrow uncompressed rows without the default four-byte padding.
     const ScopedTextureUnpackAlignment unpackAlignment(!compressedUpload && gli::block_size(uploadFormat) % 4 != 0);
     // Client uploads consume the input before returning, so the scratch buffer can be reused.
-    constexpr size_t bandBufferLimit = 4 * 1024 * 1024;
     const size_t largestImageBytes = streaming ? size_t(tex_extent.x) * size_t(tex_extent.y) * 4 : 0;
     const bool fitsBlockRow = size_t(tex_extent.x) <= bandBufferLimit / (4 * 4);
-    bool bandedUpload = requestBandedUpload && streaming && use_storage && fitsBlockRow && largestImageBytes > bandBufferLimit;
+    bool bandedUpload = bandBufferLimit && streaming && use_storage && fitsBlockRow && largestImageBytes > bandBufferLimit;
     xr_vector<u8> decodedImage;
     if (streaming)
         decodedImage.resize(bandedUpload ? bandBufferLimit : largestImageBytes);
@@ -546,6 +551,8 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
                     Msg("! OpenGL: 0x%x during banded upload for '%s' (face=%zu, mip=%zu), retrying the entire mip",
                         error, fn, face, level);
                     bandedUpload = false;
+                    // The failed band's contents are unused. Release it before allocating the full mip.
+                    xr_vector<u8>().swap(decodedImage);
                     decodedImage.resize(largestImageBytes);
                 }
                 const void* data = texture.data(layer, face, level);
@@ -704,7 +711,8 @@ TextureUpload upload_texture(gli::texture texture, pcstr fn, size_t imgSize, boo
             Msg("* [gles_texture_audit] slow/error %s read=%.1f decode=%.1f upload=%.1f bytes=%zu errors=%u",
                 fn, readMs, decodeMs, uploadMs, peakBytes, errors);
         if (bandUploadCalls)
-            Msg("* [gles_texture_audit] band upload %s calls=%u scratch_bytes=%zu", fn, bandUploadCalls, decodedImage.size());
+            Msg("* [gles_texture_audit] band upload %s calls=%u limit_bytes=%zu scratch_bytes=%zu",
+                fn, bandUploadCalls, bandBufferLimit, decodedImage.size());
         if (total.count == 1 || total.count % 128 == 0)
             Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u streamed=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
                 "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u band_upload_calls=%llu",
