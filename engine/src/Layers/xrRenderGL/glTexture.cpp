@@ -181,11 +181,13 @@ void fix_texture_name(pstr fn)
         *_ext = 0;
 }
 
-GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GLint& width, GLint& height)
+GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GLint& width, GLint& height,
+    bool& outOfMemory)
 {
     ret_msize = 0;
     width = 0;
     height = 0;
+    outOfMemory = false;
     R_ASSERT1_CURE(fRName && fRName[0], { return 0; });
 
     string_path fname;
@@ -306,6 +308,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         height = uploaded.height;
         ret_msize = uploaded.bytes;
     }
+    outOfMemory = uploaded.outOfMemory;
     return uploaded.id;
 }
 

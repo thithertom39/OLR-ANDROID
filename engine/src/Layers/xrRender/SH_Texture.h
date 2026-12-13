@@ -70,7 +70,11 @@ public:
     void set_slice(int slice);
 
     void Preload();
+#if defined(USE_OGL)
+    void Load(bool* outOfMemory = nullptr);
+#else
     void Load();
+#endif
     void PostLoad();
     void Unload();
     // void Apply(u32 dwStage);

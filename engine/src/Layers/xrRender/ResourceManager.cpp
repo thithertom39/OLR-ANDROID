@@ -413,8 +413,17 @@ bool CResourceManager::DeferredUpload([[maybe_unused]] bool (*stopRequested)())
             }
             memoryCheck.Start();
         }
-#endif
+        bool outOfMemory = false;
+        texture.second->Load(&outOfMemory);
+        if (stopRequested && outOfMemory)
+        {
+            Msg("! [prefetch] Stopped optional texture uploads after GL_OUT_OF_MEMORY for '%s'", texture.first);
+            finished = false;
+            break;
+        }
+#else
         texture.second->Load();
+#endif
     }
 #else
 #   error No graphics API selected or enabled!

@@ -175,8 +175,10 @@ void CTexture::Preload()
     m_material = RImplementation.Resources->m_textures_description.GetMaterial(cName);
 }
 
-void CTexture::Load()
+void CTexture::Load(bool* outOfMemory)
 {
+    if (outOfMemory)
+        *outOfMemory = false;
     flags.bLoaded = true;
     // A loaded sequence has no current surface until its first bind.
     if (pSurface || !seqDATA.empty())
@@ -257,9 +259,12 @@ void CTexture::Load()
             if (err != GL_NO_ERROR)
             {
                 Msg("Invalid video stream: 0x%x", err);
+                if (outOfMemory)
+                    *outOfMemory = err == GL_OUT_OF_MEMORY;
                 xr_delete(pTheora);
                 GLTextureBindings::DeleteTextures(1, &pSurface);
                 pSurface = 0;
+                flags.MemoryUsage = 0;
             }
             else
                 surface_set(GL_TEXTURE_2D, pTexture, _w, _h);
@@ -350,7 +355,20 @@ void CTexture::Load()
             u64 mem = 0;
             GLenum target = GL_TEXTURE_2D;
             GLint width = 0, height = 0;
-            const GLuint frame = RImplementation.texture_load(buffer, mem, target, width, height);
+            bool exhausted = false;
+            const GLuint frame = RImplementation.texture_load(buffer, mem, target, width, height, exhausted);
+            if (exhausted)
+            {
+                FS.r_close(_fs);
+                if (seqDATA.empty())
+                    desc = target;
+                Unload();
+                flags.bLoaded = true;
+                if (outOfMemory)
+                    *outOfMemory = true;
+                PostLoad();
+                return;
+            }
             if (!frame)
                 continue;
 
@@ -377,7 +395,10 @@ void CTexture::Load()
     {
         // Normal texture
         u64 mem = 0;
-        pSurface = RImplementation.texture_load(cName.c_str(), mem, desc, m_width, m_height);
+        bool exhausted = false;
+        pSurface = RImplementation.texture_load(cName.c_str(), mem, desc, m_width, m_height, exhausted);
+        if (outOfMemory)
+            *outOfMemory = exhausted;
 
         // Calc memory usage and preload into vid-mem
         if (pSurface)

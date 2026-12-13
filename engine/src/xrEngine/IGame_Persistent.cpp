@@ -522,8 +522,7 @@ void IGame_Persistent::Prefetch()
 
     Log("Loading textures...");
 #if defined(XR_PLATFORM_ANDROID)
-    const bool keepPrefetch = strstr(Core.Params, "-android_keep_prefetch") != nullptr;
-    const bool finished = GEnv.Render->ResourcesDeferredUpload(keepPrefetch ? nullptr : stopTexturePrefetchForMemoryPressure);
+    const bool finished = GEnv.Render->ResourcesDeferredUpload(stopTexturePrefetchForMemoryPressure);
 #else
     GEnv.Render->ResourcesDeferredUpload();
 #endif
