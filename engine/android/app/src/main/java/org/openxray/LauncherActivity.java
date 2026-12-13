@@ -1,11 +1,14 @@
 package org.openxray;
 
+import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -30,6 +33,8 @@ import androidx.core.content.ContextCompat;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.util.Locale;
@@ -46,6 +51,11 @@ public class LauncherActivity extends AppCompatActivity {
         {"r2_tonemap_middlegray", "0.85", "1.0"},
     };
     private static final int BROWSE_FOLDER_REQUEST_CODE = 2002;
+    private static final int STORAGE_PERMISSION_REQUEST_CODE = 2003;
+    private static final int STORAGE_ACTION_BROWSE = 1;
+    private static final int STORAGE_ACTION_PLAY = 2;
+    private static final int STORAGE_ACTION_NEW_GAME = 3;
+    private int mPendingStorageAction;
 
     // Keep the tablet-tested fixes available without a pasted command line.
     private static final String NORMAL_LAUNCH_ARGS =
@@ -142,7 +152,10 @@ public class LauncherActivity extends AppCompatActivity {
         LauncherSkin.apply(this);
 
         mPrefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        String savedPath = new File(getExternalFilesDir(null), DATA_FOLDER).getAbsolutePath();
+        if (savedInstanceState != null) {
+            mPendingStorageAction = savedInstanceState.getInt("pending_storage_action");
+        }
+        String savedPath = appGameFolder().getAbsolutePath();
         AppLog.init(this, savedPath);
         LifecycleTrace.record(this, "onCreate");
         AppLog.i("Launcher", "LauncherActivity onCreate started");
@@ -489,11 +502,12 @@ public class LauncherActivity extends AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         outState.putBoolean("launcher_showing_settings", mShowingSettings);
+        outState.putInt("pending_storage_action", mPendingStorageAction);
         super.onSaveInstanceState(outState);
     }
 
     private void loadPreferences() {
-        String defaultPath = new File(getExternalFilesDir(null), DATA_FOLDER).getAbsolutePath();
+        String defaultPath = appGameFolder().getAbsolutePath();
         mEditGamePath.setText(mPrefs.getString("olr_assets_root", defaultPath));
 
         mCheckNoIntro.setChecked(mPrefs.getBoolean("nointro", false));
@@ -714,6 +728,16 @@ public class LauncherActivity extends AppCompatActivity {
         dialog.show();
     }
 
+    private static void prepareUserLtx(String modePath) throws IOException {
+        File target = new File(modePath, "_appdata_/user.ltx");
+        if (userLtxExists(target)) return;
+        File legacy = findUserLtx(modePath);
+        if (userLtxExists(legacy)) {
+            writeUserLtxLines(target, readUserLtxLines(legacy));
+            AppLog.i("Launcher", "Copied legacy user.ltx from " + legacy + " to " + target);
+        }
+    }
+
     private static File findUserLtx(String modePath) {
         File[] candidates = {
                 new File(modePath, "_appdata_/user.ltx"),
@@ -922,10 +946,16 @@ public class LauncherActivity extends AppCompatActivity {
     private boolean checkGamePathStatus() {
         refreshFxaaFromConfig();
         File dir = new File(mEditGamePath.getText().toString().trim());
+        if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
+            mTextPathStatus.setText("Allow file access to check this game folder.");
+            mTextPathStatus.setTextColor(ContextCompat.getColor(this, R.color.status_red));
+            mBtnStartGame.setEnabled(true);
+            return false;
+        }
         int count = 0;
         for (String suffix : OLR_ARCHIVE_SUFFIXES) {
             File archive = new File(dir, "gamedata." + suffix);
-            if (archive.isFile() && archive.length() > 0) {
+            if (dir.isAbsolute() && archive.isFile() && archive.length() > 0) {
                 count++;
             }
         }
@@ -943,7 +973,27 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void launchGame(boolean isNewGame) {
-        if (!checkGamePathStatus()) return;
+        String pathStr = mEditGamePath.getText().toString().trim();
+        File dir = new File(pathStr);
+        if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
+            requestSharedStorage(isNewGame ? STORAGE_ACTION_NEW_GAME : STORAGE_ACTION_PLAY);
+            return;
+        }
+        if (!checkGamePathStatus()) {
+            if (dir.isAbsolute() && !dir.isDirectory()) {
+                showStorageProblem("OLR cannot read the selected folder. Check the path or choose another folder.");
+            }
+            return;
+        }
+        try {
+            verifyGameFolderAccess(dir);
+            prepareUserLtx(pathStr);
+        } catch (IOException | SecurityException e) {
+            AppLog.e("Launcher", "Game folder access failed: " + dir
+                    + " (API " + Build.VERSION.SDK_INT + ")", e);
+            showStorageProblem("OLR cannot access the game folder.\n\n" + e.getMessage());
+            return;
+        }
         savePreferences();
 
         String renderBackend = selectedRenderBackend();
@@ -957,19 +1007,7 @@ public class LauncherActivity extends AppCompatActivity {
             return;
         }
 
-        String basePath = mEditGamePath.getText().toString().trim();
-
         String gameMode = "soc";
-
-        // Each game lives in its own subfolder: <base>/soc, <base>/cs, <base>/cop.
-        // Saves, configs, logs and gamedata.db of different games never mix.
-        String pathStr = basePath.isEmpty() ? basePath : basePath;
-        File dir = new File(pathStr);
-        if (!pathStr.isEmpty() && !dir.exists()) {
-            try {
-                dir.mkdirs();
-            } catch (Exception ignored) {}
-        }
 
         // Build args string
         StringBuilder argsBuilder = new StringBuilder();
@@ -1027,7 +1065,7 @@ public class LauncherActivity extends AppCompatActivity {
         if (!updateUserLtxSettingsIfChanged(pathStr, gameMode, null, mCheckNoShadows.isChecked(),
                 mCheckDLights.isChecked(), noSun, mCheckFastDxt != null && mCheckFastDxt.isChecked(),
                 graphicsPreset, resW, resH)) {
-            Toast.makeText(this, "Could not save game settings. Check folder access and try again.", Toast.LENGTH_LONG).show();
+            showStorageProblem("OLR could not write user.ltx. Check access to this folder and its _appdata_ directory.");
             return;
         }
         if ((mFxaaDirty || mFxaaDetailDirty) && !writeAntialiasingSettings(findUserLtx(pathStr),
@@ -1659,21 +1697,129 @@ public class LauncherActivity extends AppCompatActivity {
             writeUserLtxLines(targetFile, lines);
             return true;
         } catch (Exception e) {
-            AppLog.e("Launcher", "Could not save user.ltx settings", e);
+            AppLog.e("Launcher", "Could not save user.ltx settings under " + pathStr
+                    + " (API " + Build.VERSION.SDK_INT + ")", e);
             return false;
         }
     }
 
+    private File appGameFolder() {
+        File external = getExternalFilesDir(null);
+        return new File(external != null ? external : getFilesDir(), DATA_FOLDER);
+    }
+
+    private static boolean isUnder(File file, File directory) throws IOException {
+        if (directory == null) return false;
+        String path = file.getCanonicalPath();
+        String root = directory.getCanonicalPath();
+        return path.equals(root) || path.startsWith(root + File.separator);
+    }
+
+    private boolean isAppGamePath(File directory) {
+        try {
+            if (isUnder(directory, getFilesDir())) return true;
+            for (File external : getExternalFilesDirs(null)) {
+                if (isUnder(directory, external)) return true;
+            }
+        } catch (IOException | SecurityException e) {
+            AppLog.w("Launcher", "Could not resolve game path: " + directory + ": " + e);
+        }
+        return false;
+    }
+
+    private boolean hasLegacyStoragePermission() {
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean needsSharedStoragePermission(File directory) {
+        if (isAppGamePath(directory)) return false;
+        return Build.VERSION.SDK_INT >= 30
+                ? !Environment.isExternalStorageManager() : !hasLegacyStoragePermission();
+    }
+
+    private void requestSharedStorage(int action) {
+        if (Build.VERSION.SDK_INT >= 30) {
+            showStorageProblem("Allow All files access for OLR to use a shared game folder. "
+                    + "Then return and try again.");
+            return;
+        }
+        mPendingStorageAction = action;
+        requestPermissions(new String[] {
+                Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }, STORAGE_PERMISSION_REQUEST_CODE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != STORAGE_PERMISSION_REQUEST_CODE) return;
+        int action = mPendingStorageAction;
+        mPendingStorageAction = 0;
+        if (!hasLegacyStoragePermission()) {
+            checkGamePathStatus();
+            showStorageProblem("File access was denied. Allow it in app settings to use a shared game folder.");
+            return;
+        }
+        if (action == STORAGE_ACTION_BROWSE) openFolderPicker();
+        else if (action == STORAGE_ACTION_PLAY || action == STORAGE_ACTION_NEW_GAME) {
+            launchGame(action == STORAGE_ACTION_NEW_GAME);
+        }
+    }
+
+    private void showStorageProblem(String message) {
+        File fallback = appGameFolder();
+        new AlertDialog.Builder(this)
+                .setTitle("Game folder access")
+                .setMessage(message + "\n\nYou can also place the game archives in the app folder:\n"
+                        + fallback.getAbsolutePath())
+                .setPositiveButton("Open settings", (dialog, which) -> {
+                    try {
+                        String action = Build.VERSION.SDK_INT >= 30
+                                ? Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION
+                                : Settings.ACTION_APPLICATION_DETAILS_SETTINGS;
+                        startActivity(new Intent(action, Uri.parse("package:" + getPackageName())));
+                    } catch (android.content.ActivityNotFoundException e) {
+                        AppLog.w("Launcher", "Storage settings are unavailable: " + e);
+                        Toast.makeText(this, "Open OLR app permissions from Android Settings.", Toast.LENGTH_LONG).show();
+                    }
+                })
+                .setNeutralButton("Use app folder", (dialog, which) -> {
+                    if (!fallback.isDirectory() && !fallback.mkdirs()) {
+                        Toast.makeText(this, "Unable to create the app game folder.", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    setGameFolder(fallback);
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private static void verifyGameFolderAccess(File directory) throws IOException {
+        for (String suffix : OLR_ARCHIVE_SUFFIXES) {
+            File archive = new File(directory, "gamedata." + suffix);
+            try (FileInputStream stream = new FileInputStream(archive)) {
+                if (stream.read() == -1) throw new IOException("Empty game archive: " + archive);
+            }
+        }
+        // The native engine also writes fsgame.ltx, logs and extracted assets here.
+        File probe = File.createTempFile(".olr-access-", ".tmp", directory);
+        if (!probe.delete()) throw new IOException("Could not remove write probe: " + probe);
+    }
+
+    private void setGameFolder(File folder) {
+        String path = folder.getAbsolutePath();
+        mEditGamePath.setText(path);
+        mPrefs.edit().putString("olr_assets_root", path).apply();
+        checkGamePathStatus();
+    }
+
     private void openFolderPicker() {
         try {
-            if (Build.VERSION.SDK_INT >= 30 && !Environment.isExternalStorageManager()) {
-                new AlertDialog.Builder(this)
-                        .setMessage("Allow file access for OLR to read the archives directly from your chosen folder. Then return and tap Browse again.")
-                        .setNegativeButton("Cancel", null)
-                        .setPositiveButton("Open settings", (dialog, which) ->
-                                startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                        Uri.parse("package:" + getPackageName()))))
-                        .show();
+            boolean allowShared = Build.VERSION.SDK_INT >= 30
+                    ? Environment.isExternalStorageManager() : hasLegacyStoragePermission();
+            if (!allowShared) {
+                requestSharedStorage(STORAGE_ACTION_BROWSE);
                 return;
             }
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
@@ -1696,12 +1842,12 @@ public class LauncherActivity extends AppCompatActivity {
                     if (!new File(folder, "gamedata.dbd1").isFile()
                             && new File(nested, "gamedata.dbd1").isFile()) folder = nested;
                     if (!folder.isDirectory() || folder.getAbsolutePath().contains("\"")) {
-                        Toast.makeText(this, "Select a local folder with the OLR archives", Toast.LENGTH_LONG).show();
+                        showStorageProblem("The selected document provider did not give OLR an accessible local folder.");
                         return;
                     }
-                    mEditGamePath.setText(folder.getAbsolutePath());
-                    mPrefs.edit().putString("olr_assets_root", folder.getAbsolutePath()).apply();
-                    checkGamePathStatus();
+                    setGameFolder(folder);
+                } else {
+                    showStorageProblem("Choose a folder on internal storage or an SD card. Cloud folders are not supported.");
                 }
             }
         }
