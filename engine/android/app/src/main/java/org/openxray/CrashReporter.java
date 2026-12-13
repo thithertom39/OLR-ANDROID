@@ -9,17 +9,25 @@ import android.os.Build;
 import android.os.Environment;
 
 import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.io.StringReader;
+import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Collects diagnostics for unexpected exits from a previous game session.
@@ -599,21 +607,42 @@ public final class CrashReporter {
      * (modern Android gates this behind READ_LOGS), never throws.
      */
     private static String readCrashBuffer(int maxLines) {
+        Process process = null;
+        FutureTask<String> capture = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(
-                "logcat", "-b", "crash", "-d", "-v", "threadtime", "-t", String.valueOf(maxLines));
-            Process p = pb.start();
-            StringBuilder sb = new StringBuilder();
-            try (java.io.InputStreamReader reader = new java.io.InputStreamReader(
-                    p.getInputStream(), java.nio.charset.StandardCharsets.UTF_8)) {
-                BufferedReader br = new BufferedReader(reader);
-                String line;
-                while ((line = br.readLine()) != null) sb.append(line).append('\n');
-            }
-            p.waitFor();
-            return sb.toString().trim();
-        } catch (Throwable t) {
+            Process launched = new ProcessBuilder(
+                    "logcat", "-b", "crash", "-d", "-v", "threadtime", "-t", String.valueOf(maxLines))
+                    .redirectErrorStream(true)
+                    .start();
+            process = launched;
+            capture = new FutureTask<>(() -> {
+                int remaining = FULL_REPORT_MAX_CHARS;
+                ByteArrayOutputStream collected = new ByteArrayOutputStream();
+                try (InputStream stream = launched.getInputStream()) {
+                    byte[] block = new byte[8192];
+                    while (remaining > 0) {
+                        int count = stream.read(block, 0, Math.min(block.length, remaining));
+                        if (count < 0) break;
+                        collected.write(block, 0, count);
+                        remaining -= count;
+                    }
+                }
+                String text = new String(collected.toByteArray(), StandardCharsets.UTF_8).trim();
+                if (remaining == 0) return text + "\n...[crash buffer size limit reached]...";
+                return launched.waitFor() == 0 ? text : null;
+            });
+            Thread reader = new Thread(capture, "CrashBufferRead");
+            reader.setDaemon(true);
+            reader.start();
+            return capture.get(1500, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             return null;
+        } catch (IOException | ExecutionException | TimeoutException | SecurityException e) {
+            return null;
+        } finally {
+            if (process != null) process.destroy();
+            if (capture != null) capture.cancel(true);
         }
     }
 
@@ -628,6 +657,7 @@ public final class CrashReporter {
      */
     private static final String[] FATAL_MARKERS = {
         "FATAL ERROR",
+        "FATAL EXIT:",
         "*** OpenXRay NATIVE CRASH",
         "FATAL UNCAUGHT EXCEPTION",
         "FATAL EXCEPTION",
@@ -636,15 +666,14 @@ public final class CrashReporter {
     };
 
     /**
-     * The logcat from the fatal marker to the end of the file, verbatim.
+     * The retained logcat tail from its fatal marker to the end of the file, verbatim.
      *
      * <p>Nothing is rewritten here: no timestamp/thread stripping, no collapsing
      * of repeated lines. A native crash trace is only useful exactly as the
      * platform printed it, and the tombstone lines are the whole point.</p>
      *
-     * <p>The only limit is GitHub's 65536-character issue body. When the trace
-     * does not fit, the cut is reported explicitly so a truncated report is never
-     * mistaken for a complete one.</p>
+     * <p>The log scan and the text report have independent size limits.
+     * The raw log remains available in the diagnostic ZIP.</p>
      */
     private static String readFromFatal(File file) {
         List<String> window = readTailLines(file, SCAN_LINES, 400000);
@@ -671,7 +700,7 @@ public final class CrashReporter {
         String what;
         if (start >= 0) {
             slice = window.subList(start, window.size());
-            what = "full logcat from the fatal marker (line " + (start + 1)
+            what = "logcat tail from the fatal marker (line " + (start + 1)
                  + " of " + window.size() + ")";
         } else {
             int from = Math.max(0, window.size() - TAIL_LINES);
@@ -1056,29 +1085,66 @@ public final class CrashReporter {
         return existing;
     }
 
-    /**
-     * Last {@code maxLines} lines of a file. {@code maxChars <= 0} means no
-     * character budget -- otherwise the drop-head loop below would immediately
-     * squeeze the result down to a single line.
-     */
     private static List<String> readTailLines(File file, int maxLines, int maxChars) {
+        try {
+            return readLogTail(file, maxLines, maxChars);
+        } catch (IOException | SecurityException ignored) {
+            return java.util.Collections.emptyList();
+        }
+    }
+
+    /** Reads a bounded UTF-8 tail without scanning the rest of the log. */
+    static List<String> readLogTail(File file, int maxLines, int maxChars) throws IOException {
+        if (file == null || !file.isFile() || maxLines <= 0 || maxChars <= 1) {
+            return java.util.Collections.emptyList();
+        }
+        final byte[] bytes;
+        int start = 0;
+        try (RandomAccessFile input = new RandomAccessFile(file, "r")) {
+            long length = input.length();
+            int count = (int) Math.min(length, 4L * maxChars + 4);
+            long offset = length - count;
+            int previous = '\n';
+            if (offset > 0) {
+                input.seek(offset - 1);
+                previous = input.read();
+            }
+            input.seek(offset);
+            bytes = new byte[count];
+            input.readFully(bytes);
+            if (previous != '\n' && previous != '\r') {
+                int end = 0;
+                while (end < bytes.length && bytes[end] != '\n' && bytes[end] != '\r') end++;
+                int next = end + 1;
+                if (end < bytes.length && bytes[end] == '\r' && next < bytes.length && bytes[next] == '\n') next++;
+                if (next < bytes.length) start = next;
+                else {
+                    // The last line itself exceeds the byte window. Keep its suffix.
+                    while (start < bytes.length && (bytes[start] & 0xc0) == 0x80) start++;
+                }
+            } else if (previous == '\r' && bytes.length > 0 && bytes[0] == '\n') {
+                start = 1;
+            }
+        }
+
+        String tail = new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8);
         LinkedList<String> lines = new LinkedList<>();
-        if (file == null || !file.exists()) return lines;
         int chars = 0;
-        try (BufferedReader r = new BufferedReader(new FileReader(file))) {
+        try (BufferedReader r = new BufferedReader(new StringReader(tail))) {
             String line;
             while ((line = r.readLine()) != null) {
+                if (line.length() >= maxChars) {
+                    int first = line.length() - maxChars + 1;
+                    if (Character.isLowSurrogate(line.charAt(first))) first++;
+                    line = line.substring(first);
+                }
                 lines.add(line);
                 chars += line.length() + 1;
-                while (lines.size() > maxLines) {
-                    chars -= lines.removeFirst().length() + 1;
-                }
-                // Keep memory bounded for multi-MB logs: drop head.
-                while (maxChars > 0 && chars > maxChars && lines.size() > 1) {
+                while (lines.size() > maxLines || chars > maxChars) {
                     chars -= lines.removeFirst().length() + 1;
                 }
             }
-        } catch (Exception ignored) {}
+        }
         return lines;
     }
 

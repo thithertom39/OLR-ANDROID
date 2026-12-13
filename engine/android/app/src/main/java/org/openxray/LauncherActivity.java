@@ -38,7 +38,6 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.FileReader;
 import java.io.InputStream;
 import java.util.Locale;
 import java.util.function.Supplier;
@@ -149,6 +148,7 @@ public class LauncherActivity extends AppCompatActivity {
     private View mLauncherMainOverlay;
     private LauncherBackdropView mLauncherBackdrop;
     private boolean mShowingSettings;
+    private boolean mCheckingPreviousCrash;
 
     private SharedPreferences mPrefs;
 
@@ -185,9 +185,20 @@ public class LauncherActivity extends AppCompatActivity {
      * GitHub before the user can touch anything else.
      */
     private void offerCrashReportIfPending() {
-        final CrashReporter.CrashInfo info = CrashReporter.checkPendingCrash(this);
-        if (info == null) return;
+        mCheckingPreviousCrash = true;
+        mBtnStartGame.setEnabled(false);
+        new Thread(() -> {
+            CrashReporter.CrashInfo info = CrashReporter.checkPendingCrash(this);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                mCheckingPreviousCrash = false;
+                checkGamePathStatus();
+                if (info != null) showPendingCrashReport(info);
+            });
+        }, "CrashReportCheck").start();
+    }
 
+    private void showPendingCrashReport(CrashReporter.CrashInfo info) {
         StringBuilder msg = new StringBuilder();
         msg.append(CrashReporter.describeCrash(info));
         if (info.crashLine != null) {
@@ -225,7 +236,8 @@ public class LauncherActivity extends AppCompatActivity {
 
     private void copyCrashLogs(CrashReporter.CrashInfo info) {
         new Thread(() -> {
-            String report = CrashReporter.buildReport(info, this, false);
+            CrashReporter.CrashInfo source = info == null ? CrashReporter.forCurrentSession(this) : info;
+            String report = CrashReporter.buildReport(source, this, info == null);
             runOnUiThread(() -> {
                 if (!isFinishing() && !isDestroyed()) copyLogs(report);
             });
@@ -308,8 +320,7 @@ public class LauncherActivity extends AppCompatActivity {
         // "Send report" or the browser -- so once the crash marker had been
         // consumed there was no way left to get the report text out at all.
         // Always keep it reachable, token or no token.
-        b.setNeutralButton("Copy logs", (d, w) ->
-                copyLogs(CrashReporter.buildReport(CrashReporter.forCurrentSession(this), this)));
+        b.setNeutralButton("Copy logs", (d, w) -> copyCrashLogs(null));
         b.show();
     }
 
@@ -997,7 +1008,7 @@ public class LauncherActivity extends AppCompatActivity {
         if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
             mTextPathStatus.setText("Allow file access to check this game folder.");
             mTextPathStatus.setTextColor(ContextCompat.getColor(this, R.color.status_red));
-            mBtnStartGame.setEnabled(true);
+            mBtnStartGame.setEnabled(!mCheckingPreviousCrash);
             return false;
         }
         refreshFxaaFromConfig();
@@ -1012,7 +1023,7 @@ public class LauncherActivity extends AppCompatActivity {
         boolean ready = count == required;
         mTextPathStatus.setText(count + "/" + required + " OLR archives in " + dir.getAbsolutePath());
         mTextPathStatus.setTextColor(ContextCompat.getColor(this, ready ? R.color.status_green : R.color.status_red));
-        mBtnStartGame.setEnabled(ready);
+        mBtnStartGame.setEnabled(ready && !mCheckingPreviousCrash);
         return ready;
     }
 
@@ -1022,7 +1033,7 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void launchGame(boolean isNewGame) {
-        if (mGameFolderBeingChecked != null) return;
+        if (mGameFolderBeingChecked != null || mCheckingPreviousCrash) return;
         String pathStr = mEditGamePath.getText().toString().trim();
         File dir = new File(pathStr);
         if (dir.isAbsolute() && needsSharedStoragePermission(dir)) {
@@ -1443,24 +1454,13 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private String readLastLines(File file, int maxLines) {
-        if (!file.exists()) return "";
-        java.util.LinkedList<String> lines = new java.util.LinkedList<>();
-        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                lines.add(line);
-                if (lines.size() > maxLines) {
-                    lines.removeFirst();
-                }
-            }
-        } catch (Exception e) {
+        try {
+            StringBuilder text = new StringBuilder();
+            for (String line : CrashReporter.readLogTail(file, maxLines, 32000)) text.append(line).append('\n');
+            return text.toString();
+        } catch (IOException | SecurityException e) {
             return "Error reading log: " + e.getMessage();
         }
-        StringBuilder sb = new StringBuilder();
-        for (String l : lines) {
-            sb.append(l).append("\n");
-        }
-        return sb.toString();
     }
 
     // Engine _preset tokens (see qpreset_token in xrRender_console.cpp).
