@@ -140,46 +140,7 @@ void fix_texture_name(pstr fn)
         *_ext = 0;
 }
 
-int get_texture_load_lod(LPCSTR fn)
-{
-    CInifile::Sect& sect = pSettings->r_section("reduce_lod_texture_list");
-
-    for (const auto& item : sect.Data)
-    {
-        if (strstr(fn, item.first.c_str()))
-        {
-            if (psTextureLOD < 1)
-                return 0;
-            if (psTextureLOD < 3)
-                return 1;
-            return 2;
-        }
-    }
-
-    if (psTextureLOD < 2)
-        return 0;
-    if (psTextureLOD < 4)
-        return 1;
-    return 2;
-}
-
-u32 calc_texture_size(int lod, u32 mip_cnt, size_t orig_size)
-{
-    if (1 == mip_cnt)
-        return orig_size;
-
-    int _lod = lod;
-    float res = float(orig_size);
-
-    while (_lod > 0)
-    {
-        --_lod;
-        res -= res / 1.333f;
-    }
-    return iFloor(res);
-}
-
-GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
+GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc)
 {
     ret_msize = 0;
     R_ASSERT1_CURE(fRName && fRName[0], { return 0; });
@@ -245,8 +206,6 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
     bool cpuDecoded = false;
     FastDxtKind streamDecode = FastDxtKind::None;
-
-    u32 mip_cnt = u32(-1); // XXX: write to it when reading with GLI!
 
 #if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
     gli::gl GL(gli::gl::PROFILE_ES30);
@@ -526,12 +485,29 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         }
     }
 
+    // The whole mip chain is uploaded. Report its logical payload, excluding
+    // driver-specific allocation overhead and the temporary CPU decode buffer.
+    u64 textureBytes = texture.size();
+    if (streaming)
+    {
+        textureBytes = 0;
+        for (size_t level = 0; level < texture.levels(); ++level)
+        {
+            const auto extent = texture.extent(level);
+            textureBytes += u64(extent.x) * extent.y * 4;
+        }
+        textureBytes *= texture.faces();
+    }
+    ret_desc = target;
+    ret_msize = pTexture ? textureBytes : 0;
+
     if (audit)
     {
         struct TextureTotals
         {
             u32 count = 0, decoded = 0, errors = 0;
             size_t maxClientBytes = 0;
+            u64 cumulativeTextureBytes = 0;
             double readMs = 0, decodeMs = 0, uploadMs = 0;
         };
         static thread_local TextureTotals total;
@@ -544,6 +520,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         ++total.count;
         total.decoded += cpuDecoded;
         total.errors += errors;
+        total.cumulativeTextureBytes += ret_msize;
         total.readMs += readMs;
         total.decodeMs += decodeMs;
         total.uploadMs += uploadMs;
@@ -556,15 +533,12 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                 fn, readMs, decodeMs, uploadMs, peakBytes, errors);
         if (total.count == 1 || total.count % 128 == 0)
             Msg("* [gles_texture_audit] textures=%u cpu_decoded=%u read_ms=%.1f decode_ms=%.1f upload_ms=%.1f "
-                "peak_client_bytes=%zu gl_errors=%u",
+                "peak_client_bytes=%zu cumulative_texture_payload_bytes=%llu gl_errors=%u",
                 total.count, total.decoded, total.readMs, total.decodeMs, total.uploadMs,
-                total.maxClientBytes, total.errors);
+                total.maxClientBytes, static_cast<unsigned long long>(total.cumulativeTextureBytes), total.errors);
     }
 
-    xr_strlwr(fn);
-    ret_desc = target;
-    int img_loaded_lod = is_target_cube(texture.target()) ? 0 : get_texture_load_lod(fn);
-    ret_msize = calc_texture_size(img_loaded_lod, mip_cnt, img_size);
+
     return pTexture;
 }
 } // namespace xray::render::RENDER_NAMESPACE

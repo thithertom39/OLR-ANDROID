@@ -518,10 +518,8 @@ public:
     {
         // TODO: OGL: Implement memory usage statistics.
 #if defined(USE_DX11)
-        u32 m_base = 0;
-        u32 c_base = 0;
-        u32 m_lmaps = 0;
-        u32 c_lmaps = 0;
+        u64 m_base = 0, m_lmaps = 0;
+        u32 c_base = 0, c_lmaps = 0;
 
         RImplementation.ResourcesGetMemoryUsage(m_base, c_base, m_lmaps, c_lmaps);
 

@@ -157,7 +157,7 @@ public: //	Public class members (must be encapsulated further)
         u32 bLoaded : 1;
         u32 bUser : 1;
         u32 seqCycles : 1;
-        u32 MemoryUsage : 28;
+        u64 MemoryUsage;
     } flags;
 
     fastdelegate::FastDelegate2<CBackend&,u32> bind;

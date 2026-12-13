@@ -425,7 +425,7 @@ void CResourceManager::ED_UpdateTextures(AStringVec* names)
 }
 #endif
 
-void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u32& c_lmaps)
+void CResourceManager::_GetMemoryUsage(u64& m_base, u32& c_base, u64& m_lmaps, u32& c_lmaps)
 {
     m_base = c_base = m_lmaps = c_lmaps = 0;
 
@@ -433,7 +433,7 @@ void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u
     map_Texture::iterator E = m_textures.end();
     for (; I != E; ++I)
     {
-        u32 m = I->second->flags.MemoryUsage;
+        u64 m = I->second->flags.MemoryUsage;
         if (strstr(I->first, "lmap"))
         {
             c_lmaps++;
@@ -448,7 +448,7 @@ void CResourceManager::_GetMemoryUsage(u32& m_base, u32& c_base, u32& m_lmaps, u
 }
 void CResourceManager::_DumpMemoryUsage()
 {
-    xr_multimap<u32, std::pair<u32, shared_str>> mtex;
+    xr_multimap<u64, std::pair<u32, shared_str>> mtex;
 
     // sort
     {
@@ -456,7 +456,7 @@ void CResourceManager::_DumpMemoryUsage()
         map_Texture::iterator E = m_textures.end();
         for (; I != E; ++I)
         {
-            u32 m = I->second->flags.MemoryUsage;
+            u64 m = I->second->flags.MemoryUsage;
             shared_str n = I->second->cName;
             mtex.emplace(m, std::make_pair(I->second->ref_count.load(), n));
         }
@@ -464,8 +464,8 @@ void CResourceManager::_DumpMemoryUsage()
 
     // dump
     {
-        xr_multimap<u32, std::pair<u32, shared_str>>::iterator I = mtex.begin();
-        xr_multimap<u32, std::pair<u32, shared_str>>::iterator E = mtex.end();
+        xr_multimap<u64, std::pair<u32, shared_str>>::iterator I = mtex.begin();
+        xr_multimap<u64, std::pair<u32, shared_str>>::iterator E = mtex.end();
         for (; I != E; ++I)
             Msg("* %4.1f : [%4d] %s", float(I->first) / 1024.f, I->second.first, I->second.second.c_str());
     }

@@ -324,7 +324,7 @@ void CTexture::Load()
             if (buffer[0])
             {
                 // Load another texture
-                u32 mem = 0;
+                u64 mem = 0;
                 pSurface = RImplementation.texture_load(buffer, mem, desc);
                 if (pSurface)
                 {
@@ -340,7 +340,7 @@ void CTexture::Load()
     else
     {
         // Normal texture
-        u32 mem = 0;
+        u64 mem = 0;
         pSurface = RImplementation.texture_load(cName.c_str(), mem, desc);
 
         // Calc memory usage and preload into vid-mem
@@ -365,6 +365,7 @@ void CTexture::Unload()
     //.	if (flags.bLoaded)		Msg		("* Unloaded: %s",cName.c_str());
 
     flags.bLoaded = FALSE;
+    flags.MemoryUsage = 0;
     if (!seqDATA.empty())
     {
         GLTextureBindings::DeleteTextures(static_cast<GLsizei>(seqDATA.size()), seqDATA.data());
