@@ -374,6 +374,26 @@ void CResourceManager::DeferredUpload()
 
     ZoneScoped;
 
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    static const bool audit = strstr(Core.Params, "-gles_texture_audit") != nullptr;
+    CTimer timer;
+    auto reportBatch = [&](pcstr stage, u64 durationMs)
+    {
+        u64 baseBytes = 0, lightmapBytes = 0;
+        u32 baseCount = 0, lightmapCount = 0;
+        _GetMemoryUsage(baseBytes, baseCount, lightmapBytes, lightmapCount);
+        Msg("* [gles_texture_audit] deferred_upload %s: registered=%u payload_bytes=%llu elapsed_ms=%llu",
+            stage, baseCount + lightmapCount,
+            static_cast<unsigned long long>(baseBytes + lightmapBytes),
+            static_cast<unsigned long long>(durationMs));
+    };
+    if (audit)
+    {
+        reportBatch("begin", 0);
+        timer.Start();
+    }
+#endif
+
 #if defined(USE_DX11)
     xr_parallel_for_each(m_textures, [&](auto m_tex) { m_tex.second->Load(); });
 #elif defined(USE_OGL) // XXX: OGL: Set additional contexts for all worker threads?
@@ -381,6 +401,11 @@ void CResourceManager::DeferredUpload()
         texture.second->Load();
 #else
 #   error No graphics API selected or enabled!
+#endif
+
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    if (audit)
+        reportBatch("end", timer.GetElapsed_ms());
 #endif
 }
 
