@@ -276,45 +276,51 @@ bool OPCODE_Model::Build(const OPCODECREATE& create)
     return true;
 }
 
-bool OPCODE_Model::Load(IReader* stream, bool skipCrc32Check /*= false*/, bool readCrc32 /*= true*/)
+bool OPCODE_Model::Load(IReader* stream, u32 triangleCount, bool skipCrc32Check, bool readCrc32)
 {
-    mNoLeaf = stream->r_u32();
-    mQuantized = stream->r_u32();
-
+    const size_t headerSize = (readCrc32 ? 4 : 3) * sizeof(u32);
+    if (triangleCount < 2 || stream->elapsed() < static_cast<intptr_t>(headerSize))
+        return false;
+    const u32 noLeaf = stream->r_u32();
+    const u32 quantized = stream->r_u32();
     const u32 nodesNum = stream->r_u32();
+    const u32 expectedCrc = readCrc32 ? stream->r_u32() : 0;
+    // CDB writes complete non-quantized trees with one fewer internal node than triangles.
+    if (noLeaf != 1 || quantized != 0 || nodesNum != triangleCount - 1 ||
+        nodesNum > static_cast<size_t>(stream->elapsed()) / sizeof(AABBNoLeafNode))
+        return false;
 
-    if (mNoLeaf && !mQuantized)
-    {
-        const size_t size = static_cast<size_t>(nodesNum) * sizeof(AABBNoLeafNode);
-        if (size > stream->elapsed())
+    const size_t size = static_cast<size_t>(nodesNum) * sizeof(AABBNoLeafNode);
+    if (readCrc32 && !skipCrc32Check && expectedCrc != crc32(stream->pointer(), size))
+        return false;
+
+    auto* nodes = xr_alloc<AABBNoLeafNode>(nodesNum);
+    CopyMemory(nodes, stream->pointer(), size);
+    const auto resolveChild = [&](uintptr_t& child, size_t parentOffset) {
+        if (child & 1)
+            return (child >> 1) < triangleCount;
+        // The builder assigns each child a later node in the linear tree.
+        if (child <= parentOffset || child >= size || child % sizeof(AABBNoLeafNode))
             return false;
-
-        if (readCrc32)
-        {
-            const auto crc = stream->r_u32();
-            auto actualCrc = skipCrc32Check ? crc : crc32(stream->pointer(), size);
-            if (crc != actualCrc)
-                return false;
-        }
-
-        mTree = xr_new<AABBNoLeafTree>();
-        auto* ptr = xr_alloc<AABBNoLeafNode>(nodesNum);
-        CopyMemory(ptr, stream->pointer(), size);
-        for (u32 i = 0; i < nodesNum; ++i)
-        {
-            const auto* rootPtr = &ptr[0];
-            if (!ptr[i].HasLeaf())
-                ptr[i].mData  += (uintptr_t)rootPtr;
-            if (!ptr[i].HasLeaf2())
-                ptr[i].mData2 += (uintptr_t)rootPtr;
-        }
-        mTree->SetData(ptr, nodesNum);
+        child += reinterpret_cast<uintptr_t>(nodes);
         return true;
-    }
-    else
+    };
+
+    for (size_t i = 0; i < nodesNum; ++i)
     {
-        return false; // Not used by engine so not supported
+        const size_t offset = i * sizeof(AABBNoLeafNode);
+        if (!resolveChild(nodes[i].mData, offset) || !resolveChild(nodes[i].mData2, offset))
+        {
+            xr_free(nodes);
+            return false;
+        }
     }
+
+    mNoLeaf = true;
+    mQuantized = false;
+    mTree = xr_new<AABBNoLeafTree>();
+    mTree->SetData(nodes, nodesNum);
+    return true;
 }
 
 void OPCODE_Model::Save(IWriter* stream) const

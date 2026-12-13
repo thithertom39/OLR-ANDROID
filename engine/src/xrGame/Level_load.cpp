@@ -195,6 +195,8 @@ void CLevel::Load_GameSpecific_CFORM_Serialize(IWriter& writer)
 
 bool CLevel::Load_GameSpecific_CFORM_Deserialize(IReader& reader)
 {
+    if (reader.elapsed() < static_cast<intptr_t>(sizeof(u32)))
+        return false;
     const auto materials_crc32 = GMLib.GetLibraryCrc32();
     const auto cached_materials_crc32 = reader.r_u32();
     return materials_crc32 == cached_materials_crc32;

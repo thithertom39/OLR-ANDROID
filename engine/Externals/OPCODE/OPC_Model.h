@@ -46,7 +46,7 @@ public:
     OPCODE_Model();
     ~OPCODE_Model();
 
-    bool Load(IReader* stream, bool skipCrc32Check = false, bool readCrc32 = true);
+    bool Load(IReader* stream, u32 triangleCount, bool skipCrc32Check = false, bool readCrc32 = true);
     void Save(IWriter* stream) const;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////

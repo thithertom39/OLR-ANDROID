@@ -72,26 +72,38 @@ void CHOM::Load()
     Msg("* Loading HOM: %s", fName);
 
     IReader* fs = FS.r_open(fName);
+    if (!fs)
+    {
+        Msg("! Cannot open occlusion map '%s'", fName);
+        return;
+    }
+    IReader* polys = fs->open_chunk(1);
+    if (!polys || polys->length() < 2 * sizeof(HOM_poly) || polys->length() % sizeof(HOM_poly))
+    {
+        Msg("! Incomplete polygon data in occlusion map '%s'", fName);
+        if (polys)
+            polys->close();
+        FS.r_close(fs);
+        return;
+    }
 
     // Prepare AABB-tree
     static const bool use_cache = !strstr(Core.Params, "-no_cdb_cache");
 
     m_pModel = xr_new<CDB::MODEL>();
     if (use_cache)
-        m_pModel->set_model_crc32(crc32(fs->pointer(), fs->length()));
+        m_pModel->set_model_crc32(crc32(fs->begin(), fs->length()));
 
     // Load tris and merge them
     CDB::Collector CL;
+    const auto* begin = static_cast<const HOM_poly*>(polys->pointer());
+    const auto* end = static_cast<const HOM_poly*>(polys->end());
+    for (auto* poly = begin; poly != end; ++poly)
     {
-        IReader* S = fs->open_chunk(1);
-        const auto begin = static_cast<HOM_poly*>(S->pointer());
-        const auto end   = static_cast<HOM_poly*>(S->end());
-        for (HOM_poly* poly = begin; poly != end; ++poly)
-        {
-            CL.add_face_packed_D(poly->v1, poly->v2, poly->v3, poly->flags, 0.01f);
-        }
-        S->close();
+        CL.add_face_packed_D(poly->v1, poly->v2, poly->v3, poly->flags, 0.01f);
     }
+    polys->close();
+    FS.r_close(fs);
 
     // Determine adjacency
     xr_vector<u32> adjacency;
@@ -149,7 +161,6 @@ void CHOM::Load()
     }
 
     bEnabled = TRUE;
-    FS.r_close(fs);
 }
 
 void CHOM::Unload()

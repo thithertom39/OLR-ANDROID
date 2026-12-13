@@ -4,6 +4,7 @@
 #include "xrEngine/xr_object.h"
 #include "Common/LevelStructure.hpp"
 #include "xrEngine/xr_collide_form.h"
+#include <cstring>
 
 
 //----------------------------------------------------------------------
@@ -100,7 +101,7 @@ void CObjectSpace::Load(LPCSTR path, LPCSTR fname,
     CDB::remapping_materials_callback remapping_materials_callback)
 {
     IReader* F = FS.r_open(path, fname);
-    R_ASSERT(F);
+    CHECK_OR_EXIT(F, make_string("Cannot open collision geometry '%s'", fname));
     Load(F, build_callback, serialize_callback, deserialize_callback, remapping_materials_callback);
 }
 
@@ -117,15 +118,20 @@ void CObjectSpace::Load(IReader* F,
         Static.set_model_crc32(crc32(F->pointer(), F->length()));
 
     hdrCFORM H;
+    CHECK_OR_EXIT(F->elapsed() >= static_cast<intptr_t>(sizeof(H)), "Incomplete level.cform header");
     F->r(&H, sizeof(hdrCFORM));
 
+    const size_t remaining = static_cast<size_t>(F->elapsed());
+    CHECK_OR_EXIT(H.vertcount <= remaining / sizeof(Fvector), "Missing vertices in level.cform");
+    const size_t vertsSize = static_cast<size_t>(H.vertcount) * sizeof(Fvector);
+    CHECK_OR_EXIT(H.facecount <= (remaining - vertsSize) / sizeof(CDB::TRI), "Missing triangles in level.cform");
+    const size_t trisSize = static_cast<size_t>(H.facecount) * sizeof(CDB::TRI);
     Fvector* verts = (Fvector*)F->pointer();
     CDB::TRI* tris = (CDB::TRI*)(verts + H.vertcount);
 
     // SkyLoader: Check for the new format
     IReader* cacheStream = nullptr;
-    size_t totalGeomSize = (static_cast<size_t>(H.vertcount) * sizeof(Fvector)) + (H.facecount * sizeof(CDB::TRI));
-    F->advance(totalGeomSize);
+    F->advance(vertsSize + trisSize);
     if (F->elapsed() > sizeof(u32))
     {
         u32 version = F->r_u32();
@@ -135,6 +141,25 @@ void CObjectSpace::Load(IReader* F,
 
     Create(verts, tris, H, build_callback, serialize_callback, deserialize_callback, remapping_materials_callback, cacheStream);
     FS.r_close(F);
+}
+
+static bool read_cform_materials(IReader& reader, xr_map<u16, shared_str>& materials)
+{
+    if (reader.elapsed() < static_cast<intptr_t>(sizeof(u32)))
+        return false;
+    const u32 count = reader.r_u32();
+    if (count > static_cast<size_t>(reader.elapsed()) / (sizeof(u16) + 1))
+        return false;
+    for (u32 i = 0; i < count; ++i)
+    {
+        if (reader.elapsed() <= static_cast<intptr_t>(sizeof(u16)))
+            return false;
+        const u16 index = reader.r_u16();
+        if (!std::memchr(reader.pointer(), 0, static_cast<size_t>(reader.elapsed())))
+            return false;
+        reader.r_stringZ(materials[index]);
+    }
+    return true;
 }
 
 void CObjectSpace::Create(Fvector* verts, CDB::TRI* tris, const hdrCFORM& H,
@@ -155,33 +180,26 @@ void CObjectSpace::Create(Fvector* verts, CDB::TRI* tris, const hdrCFORM& H,
     strconcat(file_name, "cdb_cache" DELIMITER, FS.get_path("$level$")->m_Add, "objspace.bin");
     FS.update_path(file_name, "$app_data_root$", file_name);
 
+    m_BoundingVolume.set(H.aabb);
     if (use_cache && cacheStream)
     {
-#ifndef MASTER_GOLD
-        Msg("* Loading ObjectSpace cache from level.cform...");
-#endif
-
-        // Load geometry
-        Static.load_geom(verts, H.vertcount, tris, H.facecount);
-
-        // Read game material list
         xr_map<u16, shared_str> gameMtls;
-        u32 cnt = cacheStream->r_u32();
-        for (u32 i = 0; i < cnt; i++)
+        if (read_cform_materials(*cacheStream, gameMtls))
         {
-            u16 idx = cacheStream->r_u16();
-            shared_str mtlName;
-            cacheStream->r_stringZ(mtlName);
-            gameMtls[idx] = mtlName;
+            Static.load_geom(verts, H.vertcount, tris, H.facecount);
+            if (Static.deserialize_tree(cacheStream, H.facecount))
+            {
+                if (remapping_materials_callback)
+                    remapping_materials_callback(Static.get_tris(), Static.get_tris_count(), gameMtls);
+#ifndef MASTER_GOLD
+                Msg("* Loaded ObjectSpace cache from level.cform");
+#endif
+                return;
+            }
         }
-
-        if (remapping_materials_callback)
-            remapping_materials_callback(Static.get_tris(), Static.get_tris_count(), gameMtls);
-
-        // Load OPCODE tree
-        Static.deserialize_tree(cacheStream);
+        Msg("! Ignoring incompatible or incomplete embedded ObjectSpace cache");
     }
-    else if (use_cache && FS.exist(file_name) && Static.deserialize(file_name, skip_crc32_check, deserialize_callback))
+    if (use_cache && FS.exist(file_name) && Static.deserialize(file_name, skip_crc32_check, deserialize_callback))
     {
 #ifndef MASTER_GOLD
         Msg("* Loaded ObjectSpace cache (%s)...", file_name);
@@ -198,8 +216,6 @@ void CObjectSpace::Create(Fvector* verts, CDB::TRI* tris, const hdrCFORM& H,
         if (use_cache)
             Static.serialize(file_name, serialize_callback);
     }
-
-    m_BoundingVolume.set(H.aabb);
 }
 
 //----------------------------------------------------------------------

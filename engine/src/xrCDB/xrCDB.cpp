@@ -213,78 +213,63 @@ bool MODEL::deserialize(pcstr fileName, bool skipCrc32Check /*= false*/, deseria
     if (!rstream)
         return false;
 
-    // 1. Check that model's source file didn't changed
-    if (model_crc32 != rstream->r_u32())
-    {
-        FS.r_close(rstream);
-        return false;
-    }
+    const bool success = [&] {
+        if (rstream->elapsed() < static_cast<intptr_t>(sizeof(u32)) || model_crc32 != rstream->r_u32())
+            return false;
+        if (callback && !callback(*rstream))
+            return false;
+        if (rstream->elapsed() < static_cast<intptr_t>(3 * sizeof(u32)))
+            return false;
 
-    // 2. User-specific data check (e.g. GameSpecificCFORM)
-    if (callback && !callback(*rstream))
-    {
-        FS.r_close(rstream);
-        return false;
-    }
+        const u32 modelCrc = rstream->r_u32();
+        const auto* header = rstream->pointer();
+        const u32 vertexCount = rstream->r_u32();
+        const u32 triangleCount = rstream->r_u32();
+        const size_t remaining = static_cast<size_t>(rstream->elapsed());
+        if (!vertexCount || vertexCount > remaining / sizeof(Fvector))
+            return false;
+        const size_t vertsSize = static_cast<size_t>(vertexCount) * sizeof(Fvector);
+        if (triangleCount < 2 || triangleCount > (remaining - vertsSize) / sizeof(TRI))
+            return false;
+        const size_t trisSize = static_cast<size_t>(triangleCount) * sizeof(TRI);
+        if (!skipCrc32Check && modelCrc != crc32(header, 2 * sizeof(u32) + vertsSize + trisSize))
+            return false;
 
-    // 3. Check MODEL's integrity and load it
-    const u32 modelCrc = rstream->r_u32();
+        auto* cachedVerts = static_cast<Fvector*>(rstream->pointer());
+        rstream->advance(vertsSize);
+        auto* cachedTris = static_cast<TRI*>(rstream->pointer());
+        rstream->advance(trisSize);
 
-    const auto integrityPointer = rstream->pointer();
-    verts_count = rstream->r_u32();
-    tris_count = rstream->r_u32();
-
-    const size_t vertsSize = static_cast<size_t>(verts_count) * sizeof(Fvector);
-    const size_t trisSize = static_cast<size_t>(tris_count) * sizeof(TRI);
-    const size_t treeSize = sizeof(verts_count) + sizeof(tris_count) + vertsSize + trisSize;
-    if (treeSize > rstream->elapsed())
-    {
-        FS.r_close(rstream);
-        return false;
-    }
-
-    const u32 actualModelCrc = skipCrc32Check ? modelCrc : crc32(integrityPointer, treeSize);
-    if (modelCrc != actualModelCrc)
-    {
-        FS.r_close(rstream);
-        return false;
-    }
-
-    xr_free(verts);
-    xr_free(tris);
-    xr_delete(tree);
-
-    verts = xr_alloc<Fvector>(verts_count);
-    tris = xr_alloc<TRI>(tris_count);
-    tree = xr_new<OPCODE_Model>();
-
-    CopyMemory(verts, rstream->pointer(), vertsSize);
-    rstream->advance(vertsSize);
-
-    CopyMemory(tris, rstream->pointer(), trisSize);
-    rstream->advance(trisSize);
-
-    // 4. Load the OPCODE tree
-    const bool success = tree->Load(rstream);
-    if (success)
+        auto* cachedTree = xr_new<OPCODE_Model>();
+        if (!cachedTree->Load(rstream, triangleCount))
+        {
+            xr_delete(cachedTree);
+            return false;
+        }
+        load_geom(cachedVerts, vertexCount, cachedTris, triangleCount);
+        xr_delete(tree);
+        tree = cachedTree;
         status = S_READY;
-
+        return true;
+    }();
     FS.r_close(rstream);
     return success;
 }
 
-void MODEL::deserialize_tree(IReader* rstream)
+bool MODEL::deserialize_tree(IReader* rstream, u32 triangleCount)
 {
     R_ASSERT(rstream);
 
+    auto* cachedTree = xr_new<OPCODE_Model>();
+    if (!cachedTree->Load(rstream, triangleCount, true, false))
+    {
+        xr_delete(cachedTree);
+        return false;
+    }
     xr_delete(tree);
-
-    tree = xr_new<OPCODE_Model>();
-
-    // Load the OPCODE tree
-    const bool success = tree->Load(rstream, true, false);
-    if (success)
-        status = S_READY;
+    tree = cachedTree;
+    status = S_READY;
+    return true;
 }
 
 size_t MODEL::memory()
