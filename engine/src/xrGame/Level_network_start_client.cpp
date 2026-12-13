@@ -216,9 +216,18 @@ bool CLevel::net_start_client5()
         if (!GEnv.isDedicatedServer)
         {
             g_pGamePersistent->LoadTitle("st_loading_textures");
+#ifdef XR_PLATFORM_ANDROID
+            CTimer textureLoadTimer;
+            textureLoadTimer.Start();
+            Msg("* [level-load] begin phase=level_textures");
+#endif
             GEnv.Render->DeferredLoad(FALSE);
             GEnv.Render->ResourcesDeferredUpload();
             LL_CheckTextures();
+#ifdef XR_PLATFORM_ANDROID
+            Msg("* [level-load] complete phase=level_textures elapsed_ms=%llu peak_rss_kib=%zu",
+                static_cast<unsigned long long>(textureLoadTimer.GetElapsed_ms()), Memory.mem_usage());
+#endif
         }
         sended_request_connection_data = FALSE;
         deny_m_spawn = TRUE;

@@ -116,6 +116,13 @@ bool IGame_Level::Load(u32 dwNum)
     // Open
     g_pGamePersistent->LoadTitle("st_opening_stream");
     IReader* LL_Stream = FS.r_open("$level$", "level");
+    if (!LL_Stream)
+    {
+        FS.update_path(temp, "$level$", "level");
+        string_path message;
+        xr_sprintf(message, "Could not open level data: %s", temp);
+        xrDebug::DoExit(message);
+    }
     IReader& fs = *LL_Stream;
 
     // Header
@@ -126,9 +133,15 @@ bool IGame_Level::Load(u32 dwNum)
     // CForms
     g_pGamePersistent->LoadTitle("st_loading_cform");
 
+#ifdef XR_PLATFORM_ANDROID
+    Msg("* [level-load] begin phase=collision");
+#endif
     ObjectSpace.Load(build_callback, serialize_callback, deserialize_callback, remapping_materials_callback);
     g_pGamePersistent->SpatialSpace.initialize(ObjectSpace.GetBoundingVolume());
     g_pGamePersistent->SpatialSpacePhysic.initialize(ObjectSpace.GetBoundingVolume());
+#ifdef XR_PLATFORM_ANDROID
+    Msg("* [level-load] complete phase=collision peak_rss_kib=%zu", Memory.mem_usage());
+#endif
 
     Sound->set_geometry_occ(ObjectSpace.GetStaticModel(), ObjectSpace.GetBoundingVolume());
     Sound->set_handler([](const ref_sound& S, float range)
@@ -138,7 +151,13 @@ bool IGame_Level::Load(u32 dwNum)
     });
 
     // Render-level Load
+#ifdef XR_PLATFORM_ANDROID
+    Msg("* [level-load] begin phase=render_resources");
+#endif
     GEnv.Render->level_Load(LL_Stream);
+#ifdef XR_PLATFORM_ANDROID
+    Msg("* [level-load] complete phase=render_resources peak_rss_kib=%zu", Memory.mem_usage());
+#endif
     // tscreate.FrameEnd ();
     // Msg ("* S-CREATE: %f ms, %d times",tscreate.result,tscreate.count);
 
