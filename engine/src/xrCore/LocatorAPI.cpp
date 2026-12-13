@@ -367,36 +367,51 @@ IReader* open_chunk(void* ptr, u32 ID, pcstr archiveName, size_t archiveSize, bo
     return nullptr;
 };
 #elif defined(XR_PLATFORM_POSIX)
+static bool read_archive_bytes(int fd, void* destination, size_t count, size_t offset)
+{
+    auto* out = static_cast<u8*>(destination);
+    while (count)
+    {
+        const size_t request = std::min(count, static_cast<size_t>((std::numeric_limits<ssize_t>::max)()));
+        const ssize_t bytes = ::pread(fd, out, request, static_cast<off_t>(offset));
+        if (bytes < 0 && errno == EINTR)
+            continue;
+        if (bytes <= 0)
+            return false;
+        out += bytes;
+        offset += bytes;
+        count -= bytes;
+    }
+    return true;
+}
+
 IReader* open_chunk(int fd, u32 ID, pcstr archiveName, size_t archiveSize, bool shouldDecrypt = false)
 {
-    u32 dwType;
-    size_t dwSize = 0;
-    ssize_t read_byte;
-    ::lseek(fd, 0L, SEEK_SET);
-
-    while (true)
+    size_t offset = 0;
+    while (offset < archiveSize)
     {
-        read_byte = _read(fd, &dwType, 4);
-        if (read_byte == -1)
-            return nullptr;
-        else if (read_byte == 0)
-            return nullptr;
-
-        u32 tempSize = 0;
-        read_byte = _read(fd, &tempSize, 4);
-        dwSize = tempSize;
-        if (read_byte == -1)
-            return nullptr;
-        else if (read_byte == 0)
-            return nullptr;
+        u32 header[2];
+        CHECK_OR_EXIT(sizeof(header) <= archiveSize - offset && read_archive_bytes(fd, header, sizeof(header), offset),
+            make_string("Cannot read chunk header in archive '%s' at offset %zu of %zu", archiveName, offset, archiveSize));
+        const u32 dwType = header[0];
+        const size_t dwSize = header[1];
+        offset += sizeof(header);
+        CHECK_OR_EXIT(dwSize <= archiveSize - offset,
+            make_string("Chunk %u in archive '%s' extends past the end (%zu bytes at offset %zu of %zu)",
+                dwType & ~CFS_CompressMark, archiveName, dwSize, offset, archiveSize));
 
         if ((dwType & ~CFS_CompressMark) == ID)
         {
-            u8* src_data = xr_alloc<u8>(dwSize);
-            read_byte = _read(fd, src_data, dwSize);
+            const bool compressed = (dwType & CFS_CompressMark) != 0;
+            CHECK_OR_EXIT(!compressed || dwSize >= sizeof(u32),
+                make_string("Compressed chunk %u in archive '%s' has no complete size field", ID, archiveName));
+            u8* src_data = xr_alloc<u8>(std::max<size_t>(1, dwSize));
+            const bool read = read_archive_bytes(fd, src_data, dwSize, offset);
+            if (!read)
+                xr_free(src_data);
+            CHECK_OR_EXIT(read, make_string("Cannot read chunk %u in archive '%s' at offset %zu", ID, archiveName, offset));
 
-            VERIFY(static_cast<size_t>(read_byte) == dwSize);
-            if (dwType & CFS_CompressMark)
+            if (compressed)
             {
                 u8* dest = nullptr;
                 size_t dest_sz = 0;
@@ -420,16 +435,14 @@ IReader* open_chunk(int fd, u32 ID, pcstr archiveName, size_t archiveSize, bool 
                     g_trivial_encryptor.encode(src_data, dwSize, src_data, trivial_encryptor::key_flag::russian);
                     result = _decompressLZ(&dest, &dest_sz, src_data, dwSize, archiveSize);
                 }
-                R_ASSERT3(result, "Can't decompress archive", archiveName);
-
                 xr_free(src_data);
+                CHECK_OR_EXIT(result, make_string("Cannot decompress chunk %u in archive '%s'", ID, archiveName));
                 return xr_new<CTempReader>(dest, dest_sz, 0);
             }
             return xr_new<CTempReader>(src_data, dwSize, 0);
         }
 
-        if(-1 == ::lseek(fd, dwSize, SEEK_CUR))
-            return nullptr;
+        offset += dwSize;
     }
     return nullptr;
 };
@@ -501,13 +514,26 @@ void CLocatorAPI::LoadArchive(archive& A, pcstr entrypoint)
     A.open();
     IReader* hdr = open_chunk(A.hSrcFile, 1, A.path.c_str(), A.size, shouldDecrypt);
 
-    R_ASSERT(hdr);
+    CHECK_OR_EXIT(hdr, make_string("Archive '%s' has no file index", A.path.c_str()));
 
     while (!hdr->eof())
     {
+        const size_t recordOffset = hdr->tell();
+        const size_t remaining = hdr->length() - recordOffset;
+        CHECK_OR_EXIT(remaining >= sizeof(u16),
+            make_string("Incomplete file index record at offset %zu in archive '%s'", recordOffset, A.path.c_str()));
+        const size_t recordLength = hdr->r_u16();
+        hdr->seek(recordOffset);
+        CHECK_OR_EXIT(recordLength >= archive_file_header::ELEMENTS_SIZE && recordLength <= remaining - sizeof(u16) &&
+                recordLength - archive_file_header::ELEMENTS_SIZE < sizeof(archive_file_header::name),
+            make_string("Invalid file index record length at offset %zu in archive '%s'", recordOffset, A.path.c_str()));
         archive_file_header header{ *hdr };
+        CHECK_OR_EXIT(header.ptr <= A.size && header.size_compr <= A.size - header.ptr,
+            make_string("File '%s' in archive '%s' extends past the end", header.name, A.path.c_str()));
 
         string_path full;
+        CHECK_OR_EXIT(xr_strlen(fs_entry_point) + xr_strlen(header.name) < sizeof(full),
+            make_string("File path '%s' in archive '%s' is too long", header.name, A.path.c_str()));
         strconcat(full, fs_entry_point, header.name);
         Register(full, A.vfs_idx, header.crc, header.ptr, header.size_real, header.size_compr, A.modif);
     }
@@ -535,15 +561,22 @@ void CLocatorAPI::archive::open()
 
     pstr conv_path = xr_strdup(path.c_str());
     convert_path_separators(conv_path);
-    hSrcFile = ::open(conv_path, O_RDONLY, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-    R_ASSERT(hSrcFile != -1);
-    stat(conv_path, &file_info);
+    hSrcFile = ::open(conv_path, O_RDONLY);
+    const int openError = errno;
+    xr_free(conv_path);
+    CHECK_OR_EXIT(hSrcFile != -1,
+        make_string("Cannot open game archive '%s': %s", path.c_str(), strerror(openError)));
+    const int status = ::fstat(hSrcFile, &file_info);
+    const int statError = errno;
+    CHECK_OR_EXIT(status == 0,
+        make_string("Cannot read the size of game archive '%s': %s", path.c_str(), strerror(statError)));
+    CHECK_OR_EXIT(S_ISREG(file_info.st_mode) && file_info.st_size > 0,
+        make_string("Game archive '%s' is empty or is not a regular file", path.c_str()));
 #   ifdef XR_PLATFORM_APPLE
     modif = file_info.st_mtimespec.tv_sec;
 #   else
     modif = file_info.st_mtim.tv_sec;
 #   endif
-    xr_free(conv_path);
 #else
 #   error Select or add implementation for your platform
 #endif
@@ -1496,11 +1529,18 @@ template <typename T> void CLocatorAPI::file_from_cache(T*& R, pstr fname, const
 
 void CLocatorAPI::file_from_archive(IReader*& R, pcstr fname, const file& desc)
 {
+    if (desc.size_real == 0 && desc.size_compressed == 0)
+    {
+        R = xr_new<CTempReader>(xr_alloc<u8>(1), 0, 0);
+        return;
+    }
+
     // Archived one
     archive& A = m_archives[desc.vfs];
     size_t start = desc.ptr / dwAllocGranularity * dwAllocGranularity;
-    size_t end = (desc.ptr + desc.size_compressed) / dwAllocGranularity;
-    if ((desc.ptr + desc.size_compressed) % dwAllocGranularity)
+    const size_t entryEnd = size_t(desc.ptr) + desc.size_compressed;
+    size_t end = entryEnd / dwAllocGranularity;
+    if (entryEnd % dwAllocGranularity)
         end += 1;
     end *= dwAllocGranularity;
     if (end > A.size)
@@ -1537,8 +1577,7 @@ void CLocatorAPI::file_from_archive(IReader*& R, pcstr fname, const file& desc)
 
     // Compressed
     u8* dest = xr_alloc<u8>(desc.size_real);
-    rtc_decompress(dest, desc.size_real, ptr + ptr_offs, desc.size_compressed);
-    R = xr_new<CTempReader>(dest, desc.size_real, 0);
+    const bool decoded = rtc_decompress_checked(dest, desc.size_real, ptr + ptr_offs, desc.size_compressed);
 #if defined(XR_PLATFORM_WINDOWS)
     UnmapViewOfFile(ptr);
 #elif defined(XR_PLATFORM_POSIX)
@@ -1550,6 +1589,11 @@ void CLocatorAPI::file_from_archive(IReader*& R, pcstr fname, const file& desc)
 #ifdef FS_DEBUG
     unregister_file_mapping(ptr, sz);
 #endif // DEBUG
+    if (!decoded)
+        xr_free(dest);
+    CHECK_OR_EXIT(decoded, make_string("Cannot decompress file '%s' from archive '%s' (%u compressed bytes, expected %u decoded)",
+        fname, A.path.c_str(), desc.size_compressed, desc.size_real));
+    R = xr_new<CTempReader>(dest, desc.size_real, 0);
 }
 
 void CLocatorAPI::file_from_archive(CStreamReader*& R, pcstr fname, const file& desc)
