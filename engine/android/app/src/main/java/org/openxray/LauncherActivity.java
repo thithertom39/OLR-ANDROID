@@ -39,6 +39,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayDeque;
 import java.util.Locale;
 import java.util.function.Supplier;
 
@@ -1008,6 +1009,15 @@ public class LauncherActivity extends AppCompatActivity {
         "dbp", "dbq", "dbr", "dbs", "dbt", "dbu", "dbv", "dbx", "dby"
     };
 
+    private static int countGameArchives(File directory) {
+        int count = 0;
+        for (String suffix : OLR_ARCHIVE_SUFFIXES) {
+            File archive = new File(directory, "gamedata." + suffix);
+            if (archive.isFile() && archive.length() > 0) count++;
+        }
+        return count;
+    }
+
     private boolean checkGamePathStatus() {
         if (mGameFolderBeingChecked != null) {
             mTextPathStatus.setText("Checking game folder access…");
@@ -1022,13 +1032,7 @@ public class LauncherActivity extends AppCompatActivity {
             return false;
         }
         refreshFxaaFromConfig();
-        int count = 0;
-        for (String suffix : OLR_ARCHIVE_SUFFIXES) {
-            File archive = new File(dir, "gamedata." + suffix);
-            if (dir.isAbsolute() && archive.isFile() && archive.length() > 0) {
-                count++;
-            }
-        }
+        int count = dir.isAbsolute() ? countGameArchives(dir) : 0;
         int required = OLR_ARCHIVE_SUFFIXES.length;
         boolean ready = count == required;
         mTextPathStatus.setText(count + "/" + required + " OLR archives in " + dir.getAbsolutePath());
@@ -2018,6 +2022,67 @@ public class LauncherActivity extends AppCompatActivity {
         checkGamePathStatus();
     }
 
+    private static File findGameFolderInSelection(File folder) throws IOException {
+        File root = folder.getCanonicalFile();
+        if (!root.isDirectory()) throw new IOException("Cannot open the selected folder: " + root);
+        if (countGameArchives(root) > 0) return root;
+
+        // Extractors can add two wrapper directories around the game's archives.
+        ArrayDeque<File> pending = new ArrayDeque<>();
+        pending.add(root);
+        File match = null;
+        for (int depth = 0; depth <= 2 && !pending.isEmpty(); depth++) {
+            for (int remaining = pending.size(); remaining > 0; remaining--) {
+                File directory = pending.removeFirst();
+                if (depth > 0 && countGameArchives(directory) == OLR_ARCHIVE_SUFFIXES.length) {
+                    if (match != null) return null;
+                    match = directory;
+                    continue;
+                }
+                if (depth == 2) continue;
+                File[] children = directory.listFiles(File::isDirectory);
+                if (children == null) {
+                    if (depth == 0) throw new IOException("Cannot list the selected folder: " + root);
+                    continue;
+                }
+                for (File child : children) {
+                    if (child.equals(child.getCanonicalFile())) pending.addLast(child);
+                }
+            }
+        }
+        return match == null ? root : match;
+    }
+
+    private void checkPickedGameFolder(File folder) {
+        mGameFolderBeingChecked = folder;
+        checkGamePathStatus();
+        new Thread(() -> {
+            File match = null;
+            Exception accessError = null;
+            try {
+                match = findGameFolderInSelection(folder);
+            } catch (IOException | SecurityException e) {
+                accessError = e;
+            }
+            File found = match;
+            Exception error = accessError;
+            runOnUiThread(() -> {
+                if (mGameFolderBeingChecked != folder || isFinishing() || isDestroyed()) return;
+                mGameFolderBeingChecked = null;
+                if (error != null) {
+                    checkGamePathStatus();
+                    showGameFolderAccessError(folder, error);
+                } else if (found == null) {
+                    checkGamePathStatus();
+                    Toast.makeText(this, "Several OLR installations found. Select one game folder.",
+                            Toast.LENGTH_LONG).show();
+                } else {
+                    setGameFolder(found);
+                }
+            });
+        }, "GameFolderFind").start();
+    }
+
     private void openFolderPicker() {
         try {
             boolean allowShared = Build.VERSION.SDK_INT >= 30
@@ -2041,15 +2106,7 @@ public class LauncherActivity extends AppCompatActivity {
             if (treeUri != null) {
                 String path = getPathFromTreeUri(treeUri);
                 if (path != null && !path.isEmpty()) {
-                    File folder = new File(path);
-                    File nested = new File(folder, DATA_FOLDER);
-                    if (!new File(folder, "gamedata.dbd1").isFile()
-                            && new File(nested, "gamedata.dbd1").isFile()) folder = nested;
-                    if (!folder.isDirectory()) {
-                        showStorageProblem("The selected document provider did not give OLR an accessible local folder.");
-                        return;
-                    }
-                    setGameFolder(folder);
+                    checkPickedGameFolder(new File(path));
                 } else {
                     showStorageProblem("Choose a folder on internal storage or an SD card. Cloud folders are not supported.");
                 }
