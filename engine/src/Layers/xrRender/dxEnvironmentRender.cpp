@@ -7,6 +7,9 @@
 
 #include "xrEngine/Environment.h"
 #include "xrEngine/xr_efflensflare.h"
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+#include "xrEngine/AndroidSceneCompare.h"
+#endif
 
 namespace xray::render::RENDER_NAMESPACE
 {
@@ -124,6 +127,16 @@ particles_systems::library_interface const& dxEnvironmentRender::particles_syste
 
 void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 {
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    if (AndroidSceneCompare::HasOption(Core.Params, "-gles_defer_weather_sky"))
+    {
+        // Register the full cube when this weather key first contributes to the frame.
+        // Keep the small reflection cube and cloud atlas on their normal paths.
+        sky_texture.destroy();
+        deferred_sky_texture = owner.sky_texture_name;
+    }
+    else
+#endif
     if (owner.sky_texture_name.size())
         sky_texture.create(owner.sky_texture_name.c_str());
 
@@ -136,10 +149,31 @@ void dxEnvDescriptorRender::OnDeviceCreate(CEnvDescriptor& owner)
 
 void dxEnvDescriptorRender::OnDeviceDestroy()
 {
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    deferred_sky_texture = nullptr;
+#endif
     sky_texture.destroy();
     sky_texture_env.destroy();
     clouds_texture.destroy();
 }
+
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+void dxEnvDescriptorRender::LoadDeferredSkyTexture()
+{
+    if (!deferred_sky_texture.size())
+        return;
+
+    if (AndroidSceneCompare::HasOption(Core.Params, "-gles_texture_audit"))
+        Msg("* [gles_texture_audit] resolving weather sky '%s'", deferred_sky_texture.c_str());
+
+    sky_texture.create(deferred_sky_texture.c_str());
+    deferred_sky_texture = nullptr;
+    // When resource registration is still deferred, load before surface_get()
+    // publishes the GL name to the other sky consumers.
+    if (sky_texture && !sky_texture->flags.bLoaded)
+        sky_texture->Load();
+}
+#endif
 
 dxEnvironmentRender::dxEnvironmentRender()
 {
@@ -169,6 +203,16 @@ void dxEnvironmentRender::lerp(CEnvDescriptorMixer& currentEnv, IEnvDescriptorRe
     dxEnvDescriptorRender* pA = static_cast<dxEnvDescriptorRender*>(inA);
     dxEnvDescriptorRender* pB = static_cast<dxEnvDescriptorRender*>(inB);
 
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    if (pA->deferred_sky_texture.size() || pB->deferred_sky_texture.size())
+    {
+        if (!HW.m_context || HW.GetCurrentContext() != IRender::PrimaryContext)
+            return;
+        pA->LoadDeferredSkyTexture();
+        pB->LoadDeferredSkyTexture();
+    }
+#endif
+
     sky_r_textures.clear();
     sky_r_textures.emplace_back(tsky0_tstage, pA->sky_texture);
     sky_r_textures.emplace_back(tsky1_tstage, pB->sky_texture);
@@ -182,8 +226,8 @@ void dxEnvironmentRender::lerp(CEnvDescriptorMixer& currentEnv, IEnvDescriptorRe
         clouds_r_textures.emplace_back(tonemap_tstage_clouds, tonemap);
 
     //. Setup skybox textures, somewhat ugly
-    auto e0 = sky_r_textures[0].second->surface_get();
-    auto e1 = sky_r_textures[1].second->surface_get();
+    auto e0 = pA->sky_texture ? pA->sky_texture->surface_get() : 0;
+    auto e1 = pB->sky_texture ? pB->sky_texture->surface_get() : 0;
 #ifdef USE_OGL
     tsky0->surface_set(GL_TEXTURE_CUBE_MAP, e0);
     tsky1->surface_set(GL_TEXTURE_CUBE_MAP, e1);

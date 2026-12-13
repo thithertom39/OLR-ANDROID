@@ -17,6 +17,10 @@ public:
     virtual void Copy(IEnvDescriptorRender& _in);
 
 private:
+#if defined(XR_PLATFORM_ANDROID) && defined(USE_OGL)
+    void LoadDeferredSkyTexture();
+    shared_str deferred_sky_texture;
+#endif
     ref_texture sky_texture;
     ref_texture sky_texture_env;
     ref_texture clouds_texture;
