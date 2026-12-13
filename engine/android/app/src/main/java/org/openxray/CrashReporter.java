@@ -1,8 +1,11 @@
 package org.openxray;
 
+import android.app.ActivityManager;
+import android.app.ApplicationExitInfo;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 
 import java.io.BufferedReader;
@@ -26,7 +29,7 @@ import java.util.Locale;
  * the marker survives. On the next launch {@link org.openxray.LauncherActivity}
  * calls {@link #checkPendingCrash(Context)}: a surviving marker (or a FATAL
  * keyword in the rotated {@code *.bkp} logs) means the previous session
- * crashed and a dialog should be shown.</p>
+ * ended unexpectedly and a dialog should be shown.</p>
  *
  * <p>Sending is intentionally browser-based: gitreports.com has no upload API
  * and requires solving a CAPTCHA, so the app opens
@@ -77,6 +80,8 @@ public final class CrashReporter {
         public File engineLog;
         public File engineLogBkp;
         public long markerTime;
+        public int sessionPid;
+        public String platformExit;
     }
 
     // ------------------------------------------------------------------ //
@@ -141,6 +146,8 @@ public final class CrashReporter {
                 CrashInfo info = collectLogs(markerDir);
                 info.sessionMarker = true;
                 info.markerTime = markerTime;
+                info.sessionPid = readSessionPid(new File(markerDir, MARKER_NAME));
+                info.platformExit = describePlatformExit(context, info.sessionPid, markerTime);
                 findCrashLine(info);
                 return info;
             }
@@ -156,6 +163,51 @@ public final class CrashReporter {
             }
         } catch (Exception ignored) {}
         return null;
+    }
+
+    private static int readSessionPid(File marker) {
+        try (BufferedReader reader = new BufferedReader(new FileReader(marker))) {
+            String line = reader.readLine();
+            if (line != null) {
+                int field = line.lastIndexOf(" pid=");
+                if (field >= 0) return Integer.parseInt(line.substring(field + 5).trim());
+            }
+        } catch (java.io.IOException | NumberFormatException e) {
+            AppLog.w("CrashReporter", "Could not read previous session PID: " + e);
+        }
+        return 0;
+    }
+
+    private static String describePlatformExit(Context context, int pid, long startedAt) {
+        if (Build.VERSION.SDK_INT < 30 || pid <= 0) return null;
+        ActivityManager activityManager = context.getSystemService(ActivityManager.class);
+        if (activityManager == null) return null;
+        try {
+            for (ApplicationExitInfo exit : activityManager.getHistoricalProcessExitReasons(
+                    context.getPackageName(), pid, 8)) {
+                if (exit.getPid() != pid || exit.getTimestamp() < startedAt) continue;
+                return String.format(Locale.US,
+                        "pid=%d at=%s reason=%s (%d) status=%d importance=%d PSS=%d KiB RSS=%d KiB",
+                        pid, stamp(exit.getTimestamp()), platformExitReason(exit.getReason()), exit.getReason(),
+                        exit.getStatus(), exit.getImportance(), exit.getPss(), exit.getRss());
+            }
+        } catch (RuntimeException e) {
+            AppLog.w("CrashReporter", "Android process exit history unavailable: " + e);
+        }
+        return null;
+    }
+
+    private static String platformExitReason(int reason) {
+        switch (reason) {
+            case ApplicationExitInfo.REASON_ANR: return "ANR";
+            case ApplicationExitInfo.REASON_CRASH: return "Java crash";
+            case ApplicationExitInfo.REASON_CRASH_NATIVE: return "native crash";
+            case ApplicationExitInfo.REASON_LOW_MEMORY: return "low memory";
+            case ApplicationExitInfo.REASON_SIGNALED: return "signal";
+            case ApplicationExitInfo.REASON_USER_REQUESTED: return "user requested";
+            case ApplicationExitInfo.REASON_EXIT_SELF: return "process exit";
+            default: return "other or unknown";
+        }
     }
 
     private static CrashInfo collectLogs(File dir) {
@@ -340,6 +392,10 @@ public final class CrashReporter {
             sb.append("session started: ")
               .append(new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
                         .format(new Date(info.markerTime))).append('\n');
+        }
+        if (info.sessionMarker) {
+            sb.append("system exit: ").append(info.platformExit != null ? info.platformExit
+                    : "no matching Android exit record").append('\n');
         }
         sb.append("line: ").append(info.crashLine != null ? info.crashLine : "(not found)").append('\n');
         // The assert text only ever reaches logcat, and logcat is the file most
