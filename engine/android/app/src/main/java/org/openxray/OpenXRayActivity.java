@@ -747,56 +747,65 @@ public class OpenXRayActivity extends SDLActivity {
 
     // Keeps [compatibility] game_mode in the extracted openxray.ltx matched
     // with the launcher-selected game (soc/cs/cop).
-    private void patchGameMode(File gameDir, String gameMode) {
+    private void patchGameMode(File gameDir, String gameMode) throws IOException {
+        // SoC and OLR use gamedata/config, while Clear Sky and Call of Pripyat use configs.
+        String configName = "soc".equals(gameMode) ? "config" : "configs";
+        File configDir = new File(new File(gameDir, "gamedata"), configName);
+        File cfg = new File(configDir, "openxray.ltx");
+        AtomicFile atomic = new AtomicFile(cfg);
         try {
-            // SoC: gamedata/config, Clear Sky / Call of Pripyat: gamedata/configs.
-            String configName = "soc".equals(gameMode) ? "config" : "configs";
-            File configDir = new File(new File(gameDir, "gamedata"), configName);
-            if (!configDir.exists()) {
-                configDir.mkdirs();
+            if (!configDir.isDirectory() && !configDir.mkdirs() && !configDir.isDirectory()) {
+                throw new IOException("Cannot create directory: " + configDir);
             }
-            File cfg = new File(configDir, "openxray.ltx");
             java.util.List<String> lines = new java.util.ArrayList<>();
-            if (cfg.exists()) {
-                try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.FileReader(cfg))) {
+            if (cfg.exists() || new File(cfg.getPath() + ".bak").exists()) {
+                try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                        atomic.openRead(), java.nio.charset.StandardCharsets.UTF_8))) {
                     String line;
-                    while ((line = reader.readLine()) != null) {
-                        lines.add(line);
-                    }
+                    while ((line = reader.readLine()) != null) lines.add(line);
                 }
             }
-            boolean inCompat = false;
-            boolean compatFound = false;
-            boolean modeSet = false;
-            int compatHeaderIndex = -1;
+
+            boolean inCompatibility = false;
+            int compatibilityHeader = -1;
+            boolean modeFound = false;
+            boolean changed = false;
             for (int i = 0; i < lines.size(); i++) {
-                String trimmed = lines.get(i).trim();
-                if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-                    inCompat = "[compatibility]".equalsIgnoreCase(trimmed);
-                    if (inCompat) {
-                        compatFound = true;
-                        compatHeaderIndex = i;
-                    }
-                } else if (inCompat && trimmed.startsWith("game_mode")) {
-                    lines.set(i, "game_mode = " + gameMode);
-                    modeSet = true;
+                String line = lines.get(i);
+                int comment = line.indexOf(';');
+                String setting = (comment < 0 ? line : line.substring(0, comment)).trim();
+                if (setting.startsWith("[") && setting.endsWith("]")) {
+                    inCompatibility = "[compatibility]".equalsIgnoreCase(setting);
+                    if (inCompatibility) compatibilityHeader = i;
+                    continue;
+                }
+                int assignment = setting.indexOf('=');
+                if (!inCompatibility || assignment < 0 || !setting.substring(0, assignment).trim().equals("game_mode"))
+                    continue;
+
+                modeFound = true;
+                if (!setting.substring(assignment + 1).trim().equals(gameMode)) {
+                    String suffix = comment < 0 ? "" : " " + line.substring(comment);
+                    lines.set(i, "game_mode = " + gameMode + suffix);
+                    changed = true;
                 }
             }
-            if (!compatFound) {
-                lines.add("[compatibility]");
-                lines.add("game_mode = " + gameMode);
-            } else if (!modeSet && compatHeaderIndex >= 0) {
-                lines.add(compatHeaderIndex + 1, "game_mode = " + gameMode);
-            }
-            try (java.io.BufferedWriter writer = new java.io.BufferedWriter(new java.io.FileWriter(cfg))) {
-                for (String l : lines) {
-                    writer.write(l);
-                    writer.newLine();
+            if (!modeFound) {
+                if (compatibilityHeader < 0) {
+                    compatibilityHeader = lines.size();
+                    lines.add("[compatibility]");
                 }
+                lines.add(compatibilityHeader + 1, "game_mode = " + gameMode);
+                changed = true;
             }
+            if (!changed) return;
+
+            StringBuilder text = new StringBuilder();
+            for (String line : lines) text.append(line).append('\n');
+            writeAtomically(atomic, text.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             AppLog.i("FileSystem", "Patched openxray.ltx game_mode=" + gameMode);
-        } catch (Exception e) {
-            AppLog.e("FileSystem", "patchGameMode failed: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new IOException("Cannot update " + cfg + ": " + e.getMessage(), e);
         }
     }
 
