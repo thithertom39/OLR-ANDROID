@@ -128,6 +128,29 @@ gli::texture fast_dxt_decode(const gli::texture& src)
     }
     return dst;
 }
+
+class ScopedTextureUnpackAlignment
+{
+public:
+    explicit ScopedTextureUnpackAlignment(bool needsTightRows)
+    {
+        if (needsTightRows)
+        {
+            glGetIntegerv(GL_UNPACK_ALIGNMENT, &previous);
+            if (previous > 1)
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        }
+    }
+
+    ~ScopedTextureUnpackAlignment()
+    {
+        if (previous > 1)
+            glPixelStorei(GL_UNPACK_ALIGNMENT, previous);
+    }
+
+private:
+    GLint previous = 1;
+};
 } // namespace
 void fix_texture_name(pstr fn)
 {
@@ -149,45 +172,38 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     R_ASSERT1_CURE(fRName && fRName[0], { return 0; });
 
     GLuint pTexture = 0;
+    string_path fname;
+    xr_strcpy(fname, fRName);
+    fix_texture_name(fname);
+    constexpr pcstr folders[] = { "$level$", "$game_saves$", "$game_textures$" };
+    size_t folderIndex = 0;
+    bool isKtxOverride = false;
     string_path fn;
+
+    // FS.exist writes the resolved path to fn.
+    if (!FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
     {
-        // make file name
-        string_path fname;
-        xr_strcpy(fname, fRName);
-        fix_texture_name(fname);
-
-        // Call to FS.exist WRITES to fn !
-
-        if (!FS.exist(fn, "$game_textures$", fname, ".dds") && strstr(fname, "_bump"))
-        {
-            Msg("! Fallback to default bump map: %s", fname);
-            if (strstr(fname, "_bump#"))
-                R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump#", ".dds"), return 0);
-            else
-                R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump", ".dds"), return 0);
-        }
+        Msg("! Fallback to default bump map: %s", fname);
+        if (strstr(fname, "_bump#"))
+            R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump#", ".dds"), return 0);
         else
+            R_ASSERT1_CURE(FS.exist(fn, "$game_textures$", "ed\\ed_dummy_bump", ".dds"), return 0);
+    }
+    else
+    {
+        for (; folderIndex < std::size(folders); ++folderIndex)
         {
-            bool exist = false;
+            // Prefer a KTX override within each folder, then the original DDS.
+            isKtxOverride = FS.exist(fn, folders[folderIndex], fname, ".ktx");
+            if (isKtxOverride || FS.exist(fn, folders[folderIndex], fname, ".dds"))
+                break;
+        }
 
-            for (cpcstr folder : { "$level$", "$game_saves$", "$game_textures$" })
-            {
-                // Prefer ETC2-compressed .ktx override when present (direct GPU
-                // upload, no CPU decode); fall back to the original .dds.
-                exist = FS.exist(fn, folder, fname, ".ktx");
-                if (exist)
-                    break;
-                exist = FS.exist(fn, folder, fname, ".dds");
-                if (exist)
-                    break;
-            }
-
-            if (!exist)
-            {
-                Msg("! Can't find texture '%s'", fname);
-                if (!FS.exist(fn, "$game_textures$", "ed\\ed_not_existing_texture", ".dds"))
-                    return 0;
-            }
+        if (folderIndex == std::size(folders))
+        {
+            Msg("! Can't find texture '%s'", fname);
+            if (!FS.exist(fn, "$game_textures$", "ed\\ed_not_existing_texture", ".dds"))
+                return 0;
         }
     }
 
@@ -215,6 +231,41 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         return result;
     };
     auto texture = readTexture(fn);
+    if (isKtxOverride && !texture.empty())
+    {
+        const auto target = texture.target();
+        bool supported = target == gli::TARGET_2D || target == gli::TARGET_CUBE || target == gli::TARGET_3D;
+#if defined(XR_PLATFORM_ANDROID) || defined(XRAY_USE_GLES)
+        if (supported && gli::is_compressed(texture.format()) && !gli::has_decoder(texture.format()))
+        {
+            const gli::gl profile(gli::gl::PROFILE_ES30);
+            const GLenum internal = profile.translate(texture.format(), texture.swizzles()).Internal;
+            const bool etc2 = internal >= GL_COMPRESSED_R11_EAC && internal <= GL_COMPRESSED_SRGB8_ALPHA8_ETC2_EAC;
+            supported = etc2 ? target != gli::TARGET_3D : HW.SupportsCompressedTexture(internal);
+        }
+#endif
+        if (!supported)
+        {
+            Msg("! OpenGL: unsupported texture target or format in KTX override '%s'", fn);
+            texture = gli::texture();
+        }
+    }
+    if (texture.empty() && isKtxOverride)
+    {
+        for (; folderIndex < std::size(folders); ++folderIndex)
+        {
+            string_path original;
+            if (!FS.exist(original, folders[folderIndex], fname, ".dds"))
+                continue;
+            texture = readTexture(original);
+            if (!texture.empty())
+            {
+                Msg("! OpenGL: using original DDS '%s' after KTX '%s' could not be loaded", original, fn);
+                xr_strcpy(fn, original);
+                break;
+            }
+        }
+    }
     if (texture.empty())
     {
         string_path placeholder;
@@ -225,6 +276,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
         if (texture.empty())
             return 0;
         Msg("! OpenGL: using '%s' in place of '%s'", placeholder, fn);
+        xr_strcpy(fn, placeholder);
     }
     const size_t encodedBytes = audit ? texture.size() : 0;
     const auto readEnd = audit ? LoadClock::now() : LoadClock::time_point{};
@@ -399,6 +451,8 @@ GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GL
     const bool use_storage = errors == errorsBeforeStorage;
     bool levelZeroAllocated = use_storage;
 
+    // GLI stores narrow uncompressed rows without the default four-byte padding.
+    const ScopedTextureUnpackAlignment unpackAlignment(!compressedUpload && gli::block_size(uploadFormat) % 4 != 0);
     // Client uploads consume the input before returning, so one image buffer
     // is enough for every face and mip. GPU storage and the upload order are unchanged.
     xr_vector<u8> decodedImage;

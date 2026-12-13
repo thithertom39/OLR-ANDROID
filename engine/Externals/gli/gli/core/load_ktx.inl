@@ -1,7 +1,8 @@
 #include "../gl.hpp"
 #include "file.hpp"
+#include "file_texture_layout.hpp"
 #include <cstdio>
-#include <cassert>
+#include <cstring>
 
 namespace gli{
 namespace detail
@@ -52,45 +53,94 @@ namespace detail
 
 	inline texture load_ktx10(char const* Data, std::size_t Size)
 	{
-		detail::ktx_header10 const & Header(*reinterpret_cast<detail::ktx_header10 const*>(Data));
-
-		size_t Offset = sizeof(detail::ktx_header10);
-
-		// Skip key value data
-		Offset += Header.BytesOfKeyValueData;
+		ktx_header10 Header;
+		std::memcpy(&Header, Data, sizeof(Header));
+		constexpr size_t MaxExtent = (size_t{1} << texture::max_mip_levels) - 1;
+		if(Header.Endianness != 0x04030201 || !Header.PixelWidth || Header.PixelWidth > MaxExtent ||
+			Header.PixelHeight > MaxExtent || Header.PixelDepth > MaxExtent ||
+			(Header.NumberOfFaces != 1 && Header.NumberOfFaces != 6) ||
+			(Header.NumberOfFaces == 6 && (Header.PixelWidth != Header.PixelHeight || Header.PixelDepth)) ||
+			Header.BytesOfKeyValueData > Size - sizeof(Header))
+			return texture();
+		size_t Offset = sizeof(Header) + Header.BytesOfKeyValueData;
 
 		gl GL(gl::PROFILE_KTX);
 		gli::format const Format = GL.find(
 			static_cast<gli::gl::internal_format>(Header.GLInternalFormat),
 			static_cast<gli::gl::external_format>(Header.GLFormat),
 			static_cast<gli::gl::type_format>(Header.GLType));
-		GLI_ASSERT(Format != gli::FORMAT_UNDEFINED);
+		if(Format == gli::FORMAT_UNDEFINED)
+			return texture();
 
-		texture::size_type const BlockSize = block_size(Format);
+		const auto Extent = texture::extent_type(Header.PixelWidth,
+			std::max(Header.PixelHeight, 1u), std::max(Header.PixelDepth, 1u));
+		const size_t Levels = std::max(Header.NumberOfMipmapLevels, 1u);
+		const size_t Layers = std::max(Header.NumberOfArrayElements, 1u);
+		const size_t Faces = Header.NumberOfFaces;
+		if(Levels > static_cast<size_t>(gli::levels(Extent)) || Layers > (Size - Offset) / Faces)
+			return texture();
 
-		texture Texture(
-			detail::get_target(Header),
-			Format,
-			texture::extent_type(
-				Header.PixelWidth,
-				std::max<texture::size_type>(Header.PixelHeight, 1),
-				std::max<texture::size_type>(Header.PixelDepth, 1)),
-			std::max<texture::size_type>(Header.NumberOfArrayElements, 1),
-			std::max<texture::size_type>(Header.NumberOfFaces, 1),
-			std::max<texture::size_type>(Header.NumberOfMipmapLevels, 1));
-
-		for(texture::size_type Level = 0, Levels = Texture.levels(); Level < Levels; ++Level)
+		struct MipLayout
 		{
-			Offset += sizeof(std::uint32_t);
+			size_t Offset, ImageStride, RowSize, RowStride, Rows;
+		};
+		std::array<MipLayout, texture::max_mip_levels> Layout;
+		const bool Compressed = gli::is_compressed(Format);
+		const size_t Images = Layers * Faces;
+		const bool SeparateFaces = Faces == 6 && !Header.NumberOfArrayElements;
+		const size_t ImagesInField = SeparateFaces ? 1 : Images;
+		const size_t MaxSize = (std::numeric_limits<size_t>::max)() - 3;
+		for(size_t Level = 0; Level < Levels; ++Level)
+		{
+			std::uint32_t ImageSize;
+			if(Size - Offset < sizeof(ImageSize))
+				return texture();
+			std::memcpy(&ImageSize, Data + Offset, sizeof(ImageSize));
+			Offset += sizeof(ImageSize);
 
-			for(texture::size_type Layer = 0, Layers = Texture.layers(); Layer < Layers; ++Layer)
-			for(texture::size_type Face = 0, Faces = Texture.faces(); Face < Faces; ++Face)
+			const size_t PackedSize = packed_image_size(Format, Extent, Level);
+			if(!PackedSize || PackedSize > MaxSize)
+				return texture();
+			const size_t RowSize = Compressed ? PackedSize :
+				static_cast<size_t>(std::max(Extent.x >> static_cast<int>(Level), 1)) * gli::block_size(Format);
+			const size_t Rows = PackedSize / RowSize;
+			size_t RowStride = Compressed ? RowSize : (RowSize + 3) & ~size_t(3);
+			if(RowStride > MaxSize / Rows)
+				return texture();
+			const size_t StandardImageSize = RowStride * Rows;
+			size_t ImageStride = SeparateFaces ? (StandardImageSize + 3) & ~size_t(3) : StandardImageSize;
+			if(ImageSize % ImagesInField || ImageSize / ImagesInField != StandardImageSize)
 			{
-				texture::size_type const FaceSize = Texture.size(Level);
+				// Older GLI writers packed the rows and stored the aggregate padded size, even for cubemaps.
+				ImageStride = (PackedSize + 3) & ~size_t(3);
+				if(ImageSize % Images || ImageSize / Images != ImageStride)
+					return texture();
+				RowStride = RowSize;
+			}
+			if(ImageStride > (Size - Offset) / Images)
+				return texture();
+			const size_t MipSize = ImageStride * Images;
+			const size_t Padding = (4 - MipSize % 4) % 4;
+			if(Padding > Size - Offset - MipSize)
+				return texture();
+			Layout[Level] = {Offset, ImageStride, RowSize, RowStride, Rows};
+			Offset += MipSize + Padding;
+		}
 
-				std::memcpy(Texture.data(Layer, Face, Level), Data + Offset, FaceSize);
-
-				Offset += std::max(BlockSize, glm::ceilMultiple(FaceSize, static_cast<texture::size_type>(4)));
+		texture Texture(detail::get_target(Header), Format, Extent, Layers, Faces, Levels);
+		for(size_t Level = 0; Level < Levels; ++Level)
+		{
+			const auto& Mip = Layout[Level];
+			for(size_t Layer = 0; Layer < Layers; ++Layer)
+			for(size_t Face = 0; Face < Faces; ++Face)
+			{
+				const auto* Src = Data + Mip.Offset + (Layer * Faces + Face) * Mip.ImageStride;
+				auto* Dst = static_cast<texture::data_type*>(Texture.data(Layer, Face, Level));
+				if(Mip.RowSize == Mip.RowStride)
+					std::memcpy(Dst, Src, Texture.size(Level));
+				else
+					for(size_t Row = 0; Row < Mip.Rows; ++Row)
+						std::memcpy(Dst + Row * Mip.RowSize, Src + Row * Mip.RowStride, Mip.RowSize);
 			}
 		}
 
@@ -100,15 +150,11 @@ namespace detail
 
 	inline texture load_ktx(char const* Data, std::size_t Size)
 	{
-		GLI_ASSERT(Data && (Size >= sizeof(detail::ktx_header10)));
-
-		// KTX10
-		{
-			if(memcmp(Data, detail::FOURCC_KTX10, sizeof(detail::FOURCC_KTX10)) == 0)
-				return detail::load_ktx10(Data + sizeof(detail::FOURCC_KTX10), Size - sizeof(detail::FOURCC_KTX10));
-		}
-
-		return texture();
+		constexpr size_t IdentifierSize = sizeof(detail::FOURCC_KTX10);
+		if(!Data || Size < IdentifierSize + sizeof(detail::ktx_header10) ||
+			std::memcmp(Data, detail::FOURCC_KTX10, IdentifierSize) != 0)
+			return texture();
+		return detail::load_ktx10(Data + IdentifierSize, Size - IdentifierSize);
 	}
 
 	inline texture load_ktx(char const* Filename)

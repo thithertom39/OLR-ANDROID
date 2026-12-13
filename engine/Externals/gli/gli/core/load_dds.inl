@@ -1,8 +1,8 @@
 #include "../dx.hpp"
 #include "file.hpp"
+#include "file_texture_layout.hpp"
 #include <cstdio>
 #include <cassert>
-#include <limits>
 
 namespace gli{
 namespace detail
@@ -292,20 +292,13 @@ namespace detail
 		if(MipMapCount > static_cast<size_t>(gli::levels(Extent)))
 			return texture();
 
-		// GLI stores the block grid in a signed ivec3 and multiplies its components.
-		// Bound the grid and the payload before constructing the texture storage.
-		const auto BlockExtent = gli::block_extent(Format);
-		const size_t BlockBytes = gli::block_size(Format);
 		size_t RemainingFaceBytes = (Size - Offset) / LayerCount / FaceCount;
 		for(size_t Level = 0; Level < MipMapCount; ++Level)
 		{
-			const auto LevelExtent = glm::max(Extent >> static_cast<int>(Level), texture::extent_type(1));
-			const auto BlockGrid = glm::ceilMultiple(LevelExtent, BlockExtent) / BlockExtent;
-			const size_t RowBlocks = static_cast<size_t>(BlockGrid.x) * BlockGrid.y;
-			if(RowBlocks > static_cast<size_t>((std::numeric_limits<int>::max)()) / BlockGrid.z ||
-				RowBlocks > RemainingFaceBytes / BlockBytes / BlockGrid.z)
+			const auto ImageSize = detail::packed_image_size(Format, Extent, Level);
+			if(!ImageSize || ImageSize > RemainingFaceBytes)
 				return texture();
-			RemainingFaceBytes -= RowBlocks * BlockGrid.z * BlockBytes;
+			RemainingFaceBytes -= ImageSize;
 		}
 
 		texture Texture(Target, Format, Extent, LayerCount, FaceCount, MipMapCount);
