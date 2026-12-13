@@ -517,7 +517,7 @@ public class LauncherActivity extends AppCompatActivity {
 
     private void loadPreferences() {
         String defaultPath = appGameFolder().getAbsolutePath();
-        mEditGamePath.setText(mPrefs.getString("olr_assets_root", defaultPath));
+        mEditGamePath.setText(mPrefs.getString("olr_assets_root", mPrefs.getString("game_path", defaultPath)));
 
         mCheckNoIntro.setChecked(mPrefs.getBoolean("nointro", false));
         mCheckNoSound.setChecked(mPrefs.getBoolean("nosound", false));
@@ -612,9 +612,10 @@ public class LauncherActivity extends AppCompatActivity {
     }
 
     private void savePreferences() {
-
+        String gamePath = mEditGamePath.getText().toString().trim();
         mPrefs.edit()
-            .putString("game_path", mEditGamePath.getText().toString().trim())
+            .putString("olr_assets_root", gamePath)
+            .putString("game_path", gamePath)
             .putBoolean("nointro", mCheckNoIntro.isChecked())
             .putBoolean("nosound", mCheckNoSound.isChecked())
             .putBoolean("noshadows", mCheckNoShadows.isChecked())
@@ -1876,7 +1877,7 @@ public class LauncherActivity extends AppCompatActivity {
     private void setGameFolder(File folder) {
         String path = folder.getAbsolutePath();
         mEditGamePath.setText(path);
-        mPrefs.edit().putString("olr_assets_root", path).apply();
+        mPrefs.edit().putString("olr_assets_root", path).putString("game_path", path).apply();
         checkGamePathStatus();
     }
 
