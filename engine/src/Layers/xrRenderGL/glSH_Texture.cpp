@@ -306,19 +306,29 @@ void CTexture::Load()
     }
     else if (FS.exist(fn, "$game_textures$", cName.c_str(), ".seq"))
     {
-        // Sequence
         string256 buffer;
         IReader* _fs = FS.r_open(fn);
-
-        flags.seqCycles = FALSE;
-        _fs->r_string(buffer, sizeof buffer);
-        if (0 == xr_stricmp(buffer, "cycled"))
+        if (!_fs)
         {
-            flags.seqCycles = TRUE;
-            _fs->r_string(buffer, sizeof buffer);
+            Msg("! Can't open texture sequence [%s]", fn);
+            return;
         }
-        u32 fps = atoi(buffer);
-        if (fps == 0 || fps > 1000)
+
+        if (_fs->eof() || !_fs->try_r_string(buffer, sizeof buffer))
+        {
+            Msg("! Invalid texture sequence header in [%s]", fn);
+            FS.r_close(_fs);
+            return;
+        }
+        flags.seqCycles = xr_stricmp(buffer, "cycled") == 0;
+        if (flags.seqCycles && (_fs->eof() || !_fs->try_r_string(buffer, sizeof buffer)))
+        {
+            Msg("! Missing or oversized texture sequence FPS in [%s]", fn);
+            FS.r_close(_fs);
+            return;
+        }
+        const long fps = strtol(buffer, nullptr, 10);
+        if (fps < 1 || fps > 1000)
         {
             Msg("! Invalid texture sequence FPS in [%s]: [%s] (expected 1..1000)", fn, buffer);
             FS.r_close(_fs);
@@ -328,24 +338,34 @@ void CTexture::Load()
 
         while (!_fs->eof())
         {
-            _fs->r_string(buffer, sizeof buffer);
-            _Trim(buffer);
-            if (buffer[0])
+            if (!_fs->try_r_string(buffer, sizeof buffer))
             {
-                // Load another texture
-                u64 mem = 0;
-                GLint width = 0, height = 0;
-                pSurface = RImplementation.texture_load(buffer, mem, desc, width, height);
-                if (pSurface)
-                {
-                    // pSurface->SetPriority	(PRIORITY_LOW);
-                    seqDATA.push_back(pSurface);
-                    seqDimensions.emplace_back(width, height);
-                    flags.MemoryUsage += mem;
-                }
+                Msg("! Ignoring oversized frame name in texture sequence [%s]", fn);
+                continue;
             }
+            _Trim(buffer);
+            if (!buffer[0])
+                continue;
+
+            u64 mem = 0;
+            GLenum target = GL_TEXTURE_2D;
+            GLint width = 0, height = 0;
+            const GLuint frame = RImplementation.texture_load(buffer, mem, target, width, height);
+            if (!frame)
+                continue;
+
+            if (!seqDATA.empty() && target != desc)
+            {
+                Msg("! Ignoring frame [%s] in texture sequence [%s]: expected target 0x%x, got 0x%x",
+                    buffer, fn, desc, target);
+                GLTextureBindings::DeleteTextures(1, &frame);
+                continue;
+            }
+            desc = target;
+            seqDATA.push_back(frame);
+            seqDimensions.emplace_back(width, height);
+            flags.MemoryUsage += mem;
         }
-        pSurface = 0;
         if (!seqDimensions.empty())
         {
             m_width = seqDimensions.front().first;
