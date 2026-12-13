@@ -381,6 +381,9 @@ public:
 
     //	HWSupport
     virtual bool HWSupportsShaderYUV2RGB() = 0;
+#if defined(XR_PLATFORM_ANDROID)
+    virtual bool HWSupportsDxtTextures() const = 0;
+#endif
 
     //	Device state
     virtual DeviceState GetDeviceState() = 0;

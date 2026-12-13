@@ -408,6 +408,17 @@ void IGame_Persistent::OnGameStart()
 {
     ZoneScoped;
 #ifndef _EDITOR
+#if defined(XR_PLATFORM_ANDROID)
+    // OLR warms models from the whole game before it knows the starting level.
+    // Keep the level's own upload without building that extra RGBA working set.
+    if (strstr(Core.Params, "-olr") && !strstr(Core.Params, "-noprefetch") &&
+        !strstr(Core.Params, "-android_keep_prefetch") &&
+        (strstr(Core.Params, "-forcecpudxt") || !GEnv.Render->HWSupportsDxtTextures()))
+    {
+        Msg("* [prefetch] Skipping OLR startup warm-up: DXT requires CPU decoding");
+        return;
+    }
+#endif
     LoadTitle("st_prefetching_objects");
     if (!strstr(Core.Params, "-noprefetch"))
         Prefetch();

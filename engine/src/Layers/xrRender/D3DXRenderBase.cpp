@@ -344,6 +344,20 @@ bool D3DXRenderBase::HWSupportsShaderYUV2RGB()
     return v_dev >= v_need;
 }
 
+#if defined(XR_PLATFORM_ANDROID)
+bool D3DXRenderBase::HWSupportsDxtTextures() const
+{
+#if defined(USE_OGL)
+    return HW.SupportsCompressedTexture(GL_COMPRESSED_RGB_S3TC_DXT1_EXT) ||
+        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) ||
+        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT) ||
+        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT);
+#else
+    return true;
+#endif
+}
+#endif
+
 void D3DXRenderBase::OnAssetsChanged()
 {
     ZoneScoped;

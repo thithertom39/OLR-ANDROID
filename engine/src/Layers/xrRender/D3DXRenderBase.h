@@ -48,6 +48,9 @@ public:
     virtual void ResourcesDumpMemoryUsage() override;
     //	HWSupport
     virtual bool HWSupportsShaderYUV2RGB() override;
+#if defined(XR_PLATFORM_ANDROID)
+    bool HWSupportsDxtTextures() const override;
+#endif
     //	Device state
     virtual DeviceState GetDeviceState() override;
     virtual bool GetForceGPU_REF() override;
