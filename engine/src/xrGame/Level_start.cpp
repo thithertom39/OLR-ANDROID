@@ -13,6 +13,7 @@
 #include "ui/UICDkey.h"
 #include "xrNetServer/NET_Messages.h"
 #if defined(XR_PLATFORM_ANDROID)
+#include "xrEngine/Engine.h"
 #include "saved_game_wrapper.h"
 #endif
 
@@ -29,6 +30,9 @@ bool CLevel::net_Start(const char* op_server, const char* op_client)
     ZoneScoped;
 
     net_start_result_total = TRUE;
+#ifdef XR_PLATFORM_ANDROID
+    m_levelTextureUploadFailed = false;
+#endif
 
     g_pGamePersistent->LoadBegin();
 
@@ -268,6 +272,17 @@ bool CLevel::net_start6()
 {
     ZoneScoped;
 
+#ifdef XR_PLATFORM_ANDROID
+    if (m_levelTextureUploadFailed)
+    {
+        g_pGamePersistent->LoadEnd();
+        if (auto* menu = MainMenu())
+            menu->OnLoadError("OpenGL ES: GL_OUT_OF_MEMORY");
+        // Let the loading queue finish before destroying this level.
+        Engine.Event.Defer("KERNEL:disconnect");
+        return true;
+    }
+#endif
     // init bullet manager
     BulletManager().Clear();
     BulletManager().Load();

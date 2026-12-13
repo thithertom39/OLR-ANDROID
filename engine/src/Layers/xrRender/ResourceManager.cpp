@@ -415,9 +415,12 @@ bool CResourceManager::DeferredUpload([[maybe_unused]] bool (*stopRequested)())
         }
         bool outOfMemory = false;
         texture.second->Load(&outOfMemory);
-        if (stopRequested && outOfMemory)
+        if (outOfMemory)
         {
-            Msg("! [prefetch] Stopped optional texture uploads after GL_OUT_OF_MEMORY for '%s'", texture.first);
+            if (stopRequested)
+                Msg("! [prefetch] Stopped optional texture uploads after GL_OUT_OF_MEMORY for '%s'", texture.first);
+            else
+                Msg("! [level-load] Stopped level texture uploads after GL_OUT_OF_MEMORY for '%s'", texture.first);
             finished = false;
             break;
         }

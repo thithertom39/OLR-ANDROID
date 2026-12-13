@@ -812,6 +812,9 @@ void CMainMenu::OnSessionTerminate(LPCSTR reason)
 
 void CMainMenu::OnLoadError(LPCSTR module)
 {
+    if (m_pMB_ErrDlgs.size() <= LoadingError || !m_pMB_ErrDlgs[LoadingError])
+        return;
+
     LPCSTR str = StringTable().translate("ui_st_error_loading").c_str();
     string1024 Text;
     strconcat(sizeof(Text), Text, str, " ");

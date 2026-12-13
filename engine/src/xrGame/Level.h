@@ -245,6 +245,9 @@ public:
 
 protected:
     bool net_start_result_total;
+#ifdef XR_PLATFORM_ANDROID
+    bool m_levelTextureUploadFailed = false;
+#endif
     bool connected_to_server;
     bool deny_m_spawn; // only for debug...
     bool sended_request_connection_data;

@@ -222,7 +222,19 @@ bool CLevel::net_start_client5()
             Msg("* [level-load] begin phase=level_textures");
 #endif
             GEnv.Render->DeferredLoad(FALSE);
+#ifdef XR_PLATFORM_ANDROID
+            if (!GEnv.Render->ResourcesDeferredUpload())
+            {
+                m_levelTextureUploadFailed = true;
+                deny_m_spawn = TRUE;
+                Msg("! [level-load] failed phase=level_textures reason=GL_OUT_OF_MEMORY elapsed_ms=%llu peak_rss_kib=%zu",
+                    static_cast<unsigned long long>(textureLoadTimer.GetElapsed_ms()), Memory.mem_usage());
+                FlushLog();
+                return true;
+            }
+#else
             GEnv.Render->ResourcesDeferredUpload();
+#endif
             LL_CheckTextures();
 #ifdef XR_PLATFORM_ANDROID
             Msg("* [level-load] complete phase=level_textures elapsed_ms=%llu peak_rss_kib=%zu",
@@ -237,6 +249,14 @@ bool CLevel::net_start_client5()
 
 bool CLevel::net_start_client6()
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (m_levelTextureUploadFailed)
+    {
+        net_start_result_total = false;
+        g_pGamePersistent->LoadEnd();
+        return true;
+    }
+#endif
     if (connected_to_server)
     {
         ZoneScoped;
