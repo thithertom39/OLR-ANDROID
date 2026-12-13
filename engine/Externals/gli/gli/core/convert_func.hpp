@@ -526,8 +526,9 @@ namespace detail
 			
 			const dxt1_block *Data = Texture.template data<dxt1_block>(Layer, Face, Level);
 			const gli::extent3d &BlockExtent = block_extent(Texture.format());
-			int WidthInBlocks = glm::max(1, Texture.extent(Level).x / BlockExtent.x);
-			int BlocksInSlice = glm::max(1, Texture.extent(Level).y / BlockExtent.y) * WidthInBlocks;
+			int WidthInBlocks = 1 + (Texture.extent(Level).x - 1) / BlockExtent.x;
+			int HeightInBlocks = 1 + (Texture.extent(Level).y - 1) / BlockExtent.y;
+			int BlocksInSlice = HeightInBlocks * WidthInBlocks;
 			gli::extent3d BlockCoord(TexelCoord / BlockExtent);
 			glm::ivec2 TexelCoordInBlock(TexelCoord.x - (BlockCoord.x * BlockExtent.x), TexelCoord.y - (BlockCoord.y * BlockExtent.y));
 			
@@ -570,8 +571,9 @@ namespace detail
 
 			const dxt3_block *Data = Texture.template data<dxt3_block>(Layer, Face, Level);
 			const gli::extent3d &BlockExtent = block_extent(Texture.format());
-			int WidthInBlocks = glm::max(1, Texture.extent(Level).x / BlockExtent.x);
-			int BlocksInSlice = glm::max(1, Texture.extent(Level).y / BlockExtent.y) * WidthInBlocks;
+			int WidthInBlocks = 1 + (Texture.extent(Level).x - 1) / BlockExtent.x;
+			int HeightInBlocks = 1 + (Texture.extent(Level).y - 1) / BlockExtent.y;
+			int BlocksInSlice = HeightInBlocks * WidthInBlocks;
 			gli::extent3d BlockCoord(TexelCoord / BlockExtent);
 			glm::ivec2 TexelCoordInBlock(TexelCoord.x - (BlockCoord.x * BlockExtent.x), TexelCoord.y - (BlockCoord.y * BlockExtent.y));
 
@@ -614,8 +616,9 @@ namespace detail
 
 			const dxt5_block *Data = Texture.template data<dxt5_block>(Layer, Face, Level);
 			const gli::extent3d &BlockExtent = block_extent(Texture.format());
-			int WidthInBlocks = glm::max(1, Texture.extent(Level).x / BlockExtent.x);
-			int BlocksInSlice = glm::max(1, Texture.extent(Level).y / BlockExtent.y) * WidthInBlocks;
+			int WidthInBlocks = 1 + (Texture.extent(Level).x - 1) / BlockExtent.x;
+			int HeightInBlocks = 1 + (Texture.extent(Level).y - 1) / BlockExtent.y;
+			int BlocksInSlice = HeightInBlocks * WidthInBlocks;
 			gli::extent3d BlockCoord(TexelCoord / BlockExtent);
 			glm::ivec2 TexelCoordInBlock(TexelCoord.x - (BlockCoord.x * BlockExtent.x), TexelCoord.y - (BlockCoord.y * BlockExtent.y));
 

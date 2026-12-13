@@ -267,8 +267,7 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
         }
         else
         {
-            const gli::format target_format = gli::is_srgb(sourceFormat) ?
-                gli::FORMAT_RGBA8_SRGB_PACK8 : gli::FORMAT_RGBA8_UNORM_PACK8;
+            constexpr gli::format target_format = gli::FORMAT_RGBA8_UNORM_PACK8;
             switch (texture.target())
             {
             case gli::TARGET_2D:
@@ -290,6 +289,13 @@ GLuint CRender::texture_load(LPCSTR fRName, u32& ret_msize, GLenum& ret_desc)
                 break;
             }
             cpuDecoded = texture.format() != sourceFormat;
+            if (cpuDecoded && gli::is_srgb(sourceFormat))
+            {
+                // The GLI BC decoder outputs normalized, still sRGB-encoded
+                // bytes. Relabel the storage so OpenGL linearizes them once.
+                texture = gli::texture(texture, texture.target(),
+                    gli::FORMAT_RGBA8_SRGB_PACK8, texture.swizzles());
+            }
         }
     }
 #else
