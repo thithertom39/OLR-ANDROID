@@ -66,6 +66,7 @@ public class LauncherActivity extends AppCompatActivity {
             + "-gles_fenced_vertex_stream";
     private static final String DIAGNOSTIC_LAUNCH_ARGS =
             "-gles_shadow_audit -gles_spot_shadow_audit -gles_spot_writer_audit -gles_perf";
+    private static final String COMPATIBILITY_BASELINE_FLAG = "-gles_compat_baseline";
     private static final String[] PROFILE_FLAGS = {
             "-xclsx", "-gles_shadow_detach", "-gles_stream_upload", "-gles_uniform_batch",
             "-gles_shadow_audit", "-gles_spot_shadow_audit", "-gles_spot_writer_audit", "-gles_perf"
@@ -669,6 +670,9 @@ public class LauncherActivity extends AppCompatActivity {
 
     private static String buildProfileArguments(String customArgs, boolean diagnostic, boolean nativeBackend) {
         String raw = customArgs == null ? "" : customArgs;
+        boolean compatibilityBaseline = diagnostic && java.util.Arrays
+                .asList(raw.trim().split("\\s+")).contains(COMPATIBILITY_BASELINE_FLAG);
+        java.util.List<String> normalFlags = java.util.Arrays.asList(NORMAL_LAUNCH_ARGS.split(" "));
         StringBuilder custom = new StringBuilder();
         java.util.Set<String> legacyDiagnostics = new java.util.LinkedHashSet<>();
         java.util.regex.Matcher matcher = java.util.regex.Pattern
@@ -683,7 +687,11 @@ public class LauncherActivity extends AppCompatActivity {
             }
             boolean legacyDiagnostic = isLegacyDiagnosticFlag(token);
             if (legacyDiagnostic && diagnostic) legacyDiagnostics.add(token);
-            if (isProfileFlag(token) || nativeFlags.contains(token) || isRejectedFlag(token) || legacyDiagnostic) {
+            boolean explicitOptimization = compatibilityBaseline && !"-xclsx".equals(token)
+                    && (normalFlags.contains(token) || nativeFlags.contains(token));
+            boolean managed = isProfileFlag(token) || nativeFlags.contains(token);
+            if ((!explicitOptimization && managed) || COMPATIBILITY_BASELINE_FLAG.equals(token)
+                    || isRejectedFlag(token) || legacyDiagnostic) {
                 custom.append(raw, copiedThrough, matcher.start());
                 copiedThrough = matcher.end();
             }
@@ -692,7 +700,9 @@ public class LauncherActivity extends AppCompatActivity {
         String extra = custom.toString().trim();
         StringBuilder legacyArgs = new StringBuilder();
         for (String flag : legacyDiagnostics) legacyArgs.append(" ").append(flag);
-        return NORMAL_LAUNCH_ARGS + (nativeBackend ? " " + NATIVE_R2_LAUNCH_ARGS : "")
+        String gameFlags = compatibilityBaseline ? "-xclsx"
+                : NORMAL_LAUNCH_ARGS + (nativeBackend ? " " + NATIVE_R2_LAUNCH_ARGS : "");
+        return gameFlags
                 + (diagnostic ? " " + DIAGNOSTIC_LAUNCH_ARGS : "")
                 + legacyArgs
                 + (extra.isEmpty() ? "" : " " + extra);
@@ -715,6 +725,8 @@ public class LauncherActivity extends AppCompatActivity {
                 + "Previously saved task/trade/physics audits and shadow dumps are restored only in Diagnostic; "
                 + "shadow dumps are not added to new configurations.\n\n"
                 + "The rejected state rebind, stream orphan and stream sync experiments stay paused in both profiles.\n\n"
+                + "For compatibility A/B tests, add -gles_compat_baseline in Diagnostic. "
+                + "It omits default GLES optimization flags and accepts individual ones for comparison.\n\n"
                 + "Effective profile arguments:\n"
                 + buildProfileArguments(mEditCustomArgs.getText().toString(), isDiagnosticProfile(),
                         "native".equals(selectedRenderBackend()));
