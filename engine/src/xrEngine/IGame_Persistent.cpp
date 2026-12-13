@@ -415,7 +415,7 @@ void IGame_Persistent::OnGameStart()
         !strstr(Core.Params, "-android_keep_prefetch") &&
         (strstr(Core.Params, "-forcecpudxt") || !GEnv.Render->HWSupportsDxtTextures()))
     {
-        Msg("* [prefetch] Skipping OLR startup warm-up: DXT requires CPU decoding");
+        Msg("* [prefetch] Skipping OLR startup warm-up: some DXT textures require CPU decoding");
         return;
     }
 #endif

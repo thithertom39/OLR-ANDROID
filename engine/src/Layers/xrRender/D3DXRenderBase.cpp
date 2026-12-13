@@ -348,9 +348,10 @@ bool D3DXRenderBase::HWSupportsShaderYUV2RGB()
 bool D3DXRenderBase::HWSupportsDxtTextures() const
 {
 #if defined(USE_OGL)
-    return HW.SupportsCompressedTexture(GL_COMPRESSED_RGB_S3TC_DXT1_EXT) ||
-        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) ||
-        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT) ||
+    // The OLR DDS assets use all three formats. GLI maps legacy DXT1 DDS
+    // to the RGBA variant, so support for only RGB or DXT1 is insufficient.
+    return HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT1_EXT) &&
+        HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT3_EXT) &&
         HW.SupportsCompressedTexture(GL_COMPRESSED_RGBA_S3TC_DXT5_EXT);
 #else
     return true;
