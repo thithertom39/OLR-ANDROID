@@ -29,6 +29,7 @@ public:
     static pcstr saved_game_full_name(pcstr saved_game_name, string_path& result, pcstr extension);
     static bool saved_game_exist(LPCSTR saved_game_name);
     static constexpr u32 max_saved_game_size = 256u * 1024u * 1024u;
+    static bool valid_save_payload(const u8* data, size_t size);
     static bool decode_saved_game(IReader& stream, std::unique_ptr<u8[]>& data, u32& size);
     static bool valid_saved_game(IReader& stream);
     static bool valid_saved_game(LPCSTR saved_game_name);

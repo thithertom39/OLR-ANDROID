@@ -8,6 +8,7 @@
 
 #include "StdAfx.h"
 #include "saved_game_wrapper.h"
+#include "saved_spawn_packet.h"
 #include "alife_time_manager.h"
 #include "alife_object_registry.h"
 #include "xrServer_Objects_ALife_Monsters.h"
@@ -102,14 +103,8 @@ bool valid_object_packets(SaveChunk chunk)
             std::memcpy(&message, p, sizeof(message));
             if (message != (kind == 0 ? M_SPAWN : M_UPDATE))
                 return false;
-            if (kind == 0)
-            {
-                const size_t name_space = packet_size - sizeof(u16);
-                const u8* name = p + sizeof(u16);
-                const auto* end = static_cast<const u8*>(std::memchr(name, 0, name_space));
-                if (!end || end == name || size_t(end - name) >= sizeof(string64))
-                    return false;
-            }
+            if (kind == 0 && !olr_save::valid_spawn_packet(p + sizeof(message), packet_size - sizeof(message)))
+                return false;
             p += packet_size;
             left -= packet_size;
         }
@@ -117,8 +112,12 @@ bool valid_object_packets(SaveChunk chunk)
     return left == 0;
 }
 
-bool valid_save_payload(const u8* data, size_t size)
+} // namespace
+
+bool CSavedGameWrapper::valid_save_payload(const u8* data, size_t size)
 {
+    if (!data || !size || size > max_saved_game_size)
+        return false;
     SaveChunk header, time, spawn, objects, registry, spawn_header, spawn_updates;
     if (!find_save_chunk(data, size, ALIFE_CHUNK_DATA, header) ||
         !find_save_chunk(data, size, GAME_TIME_CHUNK_DATA, time) ||
@@ -144,7 +143,6 @@ bool valid_save_payload(const u8* data, size_t size)
 
     return valid_object_packets(objects);
 }
-} // namespace
 
 bool CSavedGameWrapper::decode_saved_game(IReader& stream, std::unique_ptr<u8[]>& data, u32& size)
 {

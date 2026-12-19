@@ -75,8 +75,12 @@ bool CALifeStorageManager::save(LPCSTR save_name_no_check, bool update_name)
         objects().save(stream);
         registry().save(stream);
         source_count = stream.tell();
-        if (!source_count || source_count > CSavedGameWrapper::max_saved_game_size)
+        // Do not atomically replace a good slot with a payload this build would reject.
+        if (!CSavedGameWrapper::valid_save_payload(static_cast<const u8*>(stream.pointer()), source_count))
+        {
+            Msg("! Invalid ALife payload before compression");
             return fail();
+        }
         dest_count = source_count + source_count / 16 + 67;
         dest_data.reset(new (std::nothrow) u8[dest_count]);
         if (!dest_data || !rtc_compress_checked(dest_data.get(), dest_count, stream.pointer(), source_count))
