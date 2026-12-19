@@ -207,8 +207,9 @@ void server_updates_compressor::flush_accumulative_buffer()
         {
             R_ASSERT(m_lzo_dictionary.data);
             m_compress_buf.B.count = sizeof(m_compress_buf.B.data);
-            lzo_compress_dict(m_acc_buff.B.data, m_acc_buff.B.count, m_compress_buf.B.data, m_compress_buf.B.count,
+            const int result = lzo_compress_dict(m_acc_buff.B.data, m_acc_buff.B.count, m_compress_buf.B.data, m_compress_buf.B.count,
                 m_lzo_working_memory, m_lzo_dictionary.data, m_lzo_dictionary.size);
+            CHECK_OR_EXIT(result == 0, "Failed to compress server update");
         }
         else
         {

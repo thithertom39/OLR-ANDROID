@@ -12,6 +12,12 @@ void CLevel::ProcessCompressedUpdate(NET_Packet& P, const Flags8& compress_type)
     stats.ClientCompressor.Begin();
     while (next_size)
     {
+        if (next_size > P.r_elapsed() || P.r_elapsed() - next_size < sizeof(u16))
+        {
+            Msg("! Incomplete compressed update, size=%u remaining=%u", next_size, P.r_elapsed());
+            stats.ClientCompressor.End();
+            return;
+        }
         if (compress_type.test(eto_ppmd_compression))
         {
             R_ASSERT(m_trained_stream);
@@ -22,8 +28,14 @@ void CLevel::ProcessCompressedUpdate(NET_Packet& P, const Flags8& compress_type)
         {
             R_ASSERT(m_lzo_dictionary.data);
             uncompressed_packet.B.count = sizeof(uncompressed_packet.B.data);
-            lzo_decompress_dict(P.B.data + P.r_tell(), next_size, uncompressed_packet.B.data,
+            const int result = lzo_decompress_dict(P.B.data + P.r_tell(), next_size, uncompressed_packet.B.data,
                 uncompressed_packet.B.count, m_lzo_working_memory, m_lzo_dictionary.data, m_lzo_dictionary.size);
+            if (result != 0)
+            {
+                Msg("! Invalid compressed update, LZO error=%d", result);
+                stats.ClientCompressor.End();
+                return;
+            }
         }
         else
         {
