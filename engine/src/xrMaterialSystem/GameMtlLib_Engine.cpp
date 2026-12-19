@@ -52,7 +52,7 @@ void SGameMtlPair::Load(IReader& fs)
 {
     shared_str buf;
 
-    R_ASSERT(fs.find_chunk(GAMEMTLPAIR_CHUNK_PAIR));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTLPAIR_CHUNK_PAIR) >= 5 * sizeof(u32), "Incomplete material pair");
     mtl0 = fs.r_u32();
     mtl1 = fs.r_u32();
     ID = fs.r_u32();
@@ -68,21 +68,27 @@ void SGameMtlPair::Load(IReader& fs)
     OwnProps.assign(own_mask);
 #endif
 
-    R_ASSERT(fs.find_chunk(GAMEMTLPAIR_CHUNK_BREAKING));
-    fs.r_stringZ(buf);
+    const size_t breakingSize = fs.find_chunk(GAMEMTLPAIR_CHUNK_BREAKING);
+    CHECK_OR_EXIT(breakingSize, "Missing material pair breaking chunk");
+    IReader breaking(fs.pointer(), breakingSize);
+    breaking.r_stringZ(buf);
     CreateSounds(BreakingSounds, buf.c_str());
 
-    R_ASSERT(fs.find_chunk(GAMEMTLPAIR_CHUNK_STEP));
-    fs.r_stringZ(buf);
+    const size_t stepSize = fs.find_chunk(GAMEMTLPAIR_CHUNK_STEP);
+    CHECK_OR_EXIT(stepSize, "Missing material pair step chunk");
+    IReader step(fs.pointer(), stepSize);
+    step.r_stringZ(buf);
     CreateSounds(StepSounds, buf.c_str());
 
-    R_ASSERT(fs.find_chunk(GAMEMTLPAIR_CHUNK_COLLIDE));
-    fs.r_stringZ(buf);
+    const size_t collideSize = fs.find_chunk(GAMEMTLPAIR_CHUNK_COLLIDE);
+    CHECK_OR_EXIT(collideSize, "Missing material pair collide chunk");
+    IReader collide(fs.pointer(), collideSize);
+    collide.r_stringZ(buf);
     CreateSounds(CollideSounds, buf.c_str());
 
-    fs.r_stringZ(buf);
+    collide.r_stringZ(buf);
     CreatePSs(CollideParticles, buf.c_str());
 
-    fs.r_stringZ(buf);
+    collide.r_stringZ(buf);
     CreateMarks(&*CollideMarks, buf.c_str());
 }

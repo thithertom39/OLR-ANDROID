@@ -98,44 +98,47 @@ EGameMtlVersion SGameMtl::Load(IReader& fs)
 {
     EGameMtlVersion vers{ GAMEMTL_VERSION_SOC };
 
-    R_ASSERT(fs.find_chunk(GAMEMTL_CHUNK_MAIN));
-    ID = fs.r_u32();
-    fs.r_stringZ(m_Name);
+    const size_t mainSize = fs.find_chunk(GAMEMTL_CHUNK_MAIN);
+    CHECK_OR_EXIT(mainSize > sizeof(u32), "Missing material ID or name");
+    IReader mainChunk(fs.pointer(), mainSize);
+    ID = mainChunk.r_u32();
+    mainChunk.r_stringZ(m_Name);
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_DESC))
+    if (const size_t size = fs.find_chunk(GAMEMTL_CHUNK_DESC))
     {
-        fs.r_stringZ(m_Desc);
+        IReader description(fs.pointer(), size);
+        description.r_stringZ(m_Desc);
     }
 
-    R_ASSERT(fs.find_chunk(GAMEMTL_CHUNK_FLAGS));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTL_CHUNK_FLAGS) >= sizeof(u32), "Incomplete material FLAGS chunk");
     Flags.assign(fs.r_u32());
 
-    R_ASSERT(fs.find_chunk(GAMEMTL_CHUNK_PHYSICS));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTL_CHUNK_PHYSICS) >= 5 * sizeof(float), "Incomplete material PHYSICS chunk");
     fPHFriction = fs.r_float();
     fPHDamping = fs.r_float();
     fPHSpring = fs.r_float();
     fPHBounceStartVelocity = fs.r_float();
     fPHBouncing = fs.r_float();
 
-    R_ASSERT(fs.find_chunk(GAMEMTL_CHUNK_FACTORS));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTL_CHUNK_FACTORS) >= 4 * sizeof(float), "Incomplete material FACTORS chunk");
     fShootFactor = fs.r_float();
     fBounceDamageFactor = fs.r_float();
     fVisTransparencyFactor = fs.r_float();
     fSndOcclusionFactor = fs.r_float();
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_FLOTATION))
+    if (fs.find_chunk(GAMEMTL_CHUNK_FLOTATION) >= sizeof(float))
         fFlotationFactor = fs.r_float();
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_INJURIOUS))
+    if (fs.find_chunk(GAMEMTL_CHUNK_INJURIOUS) >= sizeof(float))
         fInjuriousSpeed = fs.r_float();
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_DENSITY))
+    if (fs.find_chunk(GAMEMTL_CHUNK_DENSITY) >= sizeof(float))
     {
         fDensityFactor = fs.r_float();
         vers = GAMEMTL_VERSION_CS;
     }
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_FACTORS_MP))
+    if (fs.find_chunk(GAMEMTL_CHUNK_FACTORS_MP) >= sizeof(float))
     {
         fShootFactorMP = fs.r_float();
         vers = GAMEMTL_VERSION_COP;
@@ -143,7 +146,7 @@ EGameMtlVersion SGameMtl::Load(IReader& fs)
     else
         fShootFactorMP = fShootFactor;
 
-    if (fs.find_chunk(GAMEMTL_CHUNK_ACOUSTICS))
+    if (fs.find_chunk(GAMEMTL_CHUNK_ACOUSTICS) >= sizeof(Acoustics))
         fs.r(&Acoustics, sizeof(Acoustics));
     else
     {
@@ -180,9 +183,10 @@ void CGameMtlLibrary::Load()
     R_ASSERT(materials.empty());
 
     IReader* F = FS.r_open(name);
+    CHECK_OR_EXIT(F, "Cannot open gamemtl.xr");
     IReader& fs = *F;
 
-    R_ASSERT(fs.find_chunk(GAMEMTLS_CHUNK_VERSION));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTLS_CHUNK_VERSION) >= sizeof(u16), "Missing gamemtl.xr version");
     const auto file_version = static_cast<EGameMtlVersion>(fs.r_u16());
     if (file_version != GAMEMTL_VERSION_COP)
     {
@@ -191,14 +195,19 @@ void CGameMtlLibrary::Load()
         return;
     }
 
-	m_library_crc32 = crc32(fs.pointer(), fs.length());
+    // The version read moved the cursor. Hash the complete file without moving it again.
+    CHECK_OR_EXIT(fs.length() <= UINT32_MAX, "gamemtl.xr is too large for CRC32");
+    m_library_crc32 = crc32(fs.begin(), static_cast<u32>(fs.length()));
 
-    R_ASSERT(fs.find_chunk(GAMEMTLS_CHUNK_AUTOINC));
+    CHECK_OR_EXIT(fs.find_chunk(GAMEMTLS_CHUNK_AUTOINC) >= 2 * sizeof(u32), "Incomplete gamemtl.xr counters");
     material_index = fs.r_u32();
     material_pair_index = fs.r_u32();
 
-    materials.reserve(material_index);
-    material_pairs.reserve(material_pair_index);
+    // Auto-increment IDs can be sparse. They are not trusted allocation sizes.
+    if (material_index > 0 && size_t(material_index) <= fs.length() / 8)
+        materials.reserve(material_index);
+    if (material_pair_index > 0 && size_t(material_pair_index) <= fs.length() / 8)
+        material_pairs.reserve(material_pair_index);
 
     auto detected_version{ GAMEMTL_VERSION_SOC };
 
@@ -228,13 +237,21 @@ void CGameMtlLibrary::Load()
         OBJ->close();
     }
     const auto mtlCount = materials.size();
+    CHECK_OR_EXIT(mtlCount <= UINT16_MAX && (!mtlCount || mtlCount <= material_pairs_rt.max_size() / mtlCount),
+        "Material table too large");
     material_pairs_rt.resize(mtlCount * mtlCount, nullptr);
     for (const auto& mtlPair : material_pairs)
     {
-        const int idx0 = GetMaterialIdx(mtlPair->mtl0) * mtlCount + GetMaterialIdx(mtlPair->mtl1);
-        const int idx1 = GetMaterialIdx(mtlPair->mtl1) * mtlCount + GetMaterialIdx(mtlPair->mtl0);
-        material_pairs_rt[idx0] = mtlPair;
-        material_pairs_rt[idx1] = mtlPair;
+        const auto first = GetMaterialItByID(mtlPair->mtl0);
+        const auto second = GetMaterialItByID(mtlPair->mtl1);
+        CHECK_OR_EXIT(first != materials.end() && second != materials.end(), "Unknown material ID in gamemtl.xr pair");
+        const size_t a = first - materials.begin();
+        const size_t b = second - materials.begin();
+        material_pairs_rt[a * mtlCount + b] = mtlPair;
+        material_pairs_rt[b * mtlCount + a] = mtlPair;
     }
     FS.r_close(F);
+#ifdef XR_PLATFORM_ANDROID
+    Msg("[OLR-MTL] crc32=%08x materials=%zu pairs=%zu", m_library_crc32, materials.size(), material_pairs.size());
+#endif
 }
