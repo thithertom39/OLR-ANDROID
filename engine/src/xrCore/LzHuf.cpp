@@ -47,6 +47,7 @@ class LZfs
 private:
     unsigned getbuf;
     unsigned getlen;
+    unsigned paddingBytes = 0;
 
     unsigned putbuf;
     unsigned putlen;
@@ -93,8 +94,11 @@ public:
 
         // bitwise input/output
         getbuf = getlen = putbuf = putlen = 0;
+        paddingBytes = 0;
     }
-    IC void Init_Output(int _rsize)
+    // Lookahead may fetch padding, but decoding must never consume it.
+    IC bool PastInput() const { return paddingBytes * 8 > getlen; }
+    IC void Init_Output(size_t _rsize)
     {
         // output
         out_start = (u8*)xr_malloc(_rsize);
@@ -118,7 +122,10 @@ public:
         while (getlen <= 8)
         {
             if ((int)(i = _getb()) < 0)
+            {
+                ++paddingBytes;
                 i = 0;
+            }
             getbuf |= i << (8 - getlen);
             getlen += 8;
         }
@@ -135,7 +142,10 @@ public:
         while (getlen <= 8)
         {
             if ((int)(i = _getb()) < 0)
+            {
+                ++paddingBytes;
                 i = 0;
+            }
             getbuf |= i << (8 - getlen);
             getlen += 8;
         }
@@ -607,18 +617,20 @@ void Encode(void) /* compression */
     fs.PutFlush();
 }
 
-bool Decode(int total_size) /* recover */
+bool Decode(size_t total_size) /* recover */
 {
     int i, j, k, r, c;
     unsigned int count;
 
-    textsize = (fs._getb());
-    textsize |= (fs._getb() << 8);
-    textsize |= (fs._getb() << 16);
-    textsize |= (fs._getb() << 24);
-    if (textsize == 0)
+    if (fs.InputSize() <= sizeof(u32))
         return false;
-    if (total_size != -1 && textsize > static_cast<unsigned>(total_size))
+    textsize = static_cast<u32>(fs._getb());
+    textsize |= static_cast<u32>(fs._getb()) << 8;
+    textsize |= static_cast<u32>(fs._getb()) << 16;
+    textsize |= static_cast<u32>(fs._getb()) << 24;
+    // Each Huffman symbol consumes at least one bit and emits at most F bytes.
+    if (!textsize || textsize > total_size ||
+        (textsize - 1) / (8 * F) >= fs.InputSize() - sizeof(u32))
         return false;
 
     fs.Init_Output(textsize);
@@ -641,6 +653,11 @@ bool Decode(int total_size) /* recover */
         {
             i = (r - DecodePosition() - 1) & (N - 1);
             j = c - 255 + THRESHOLD;
+            if (static_cast<unsigned>(j) > textsize - count)
+            {
+                fs.OutRelease();
+                return false;
+            }
             for (k = 0; k < j; k++)
             {
                 c = text_buf[(i + k) & (N - 1)];
@@ -649,6 +666,11 @@ bool Decode(int total_size) /* recover */
                 r &= (N - 1);
                 count++;
             }
+        }
+        if (fs.PastInput())
+        {
+            fs.OutRelease();
+            return false;
         }
     }
 
@@ -681,9 +703,12 @@ void _compressLZ(u8** dest, size_t* dest_sz, void* src, size_t src_sz)
 
 bool _decompressLZ(u8** dest, size_t* dest_sz, void* src, size_t src_sz, size_t total_size /*= -1*/)
 {
+    *dest = nullptr;
+    *dest_sz = 0;
+    if (!src || !src_sz)
+        return false;
     u8* start = (u8*)src;
     fs.Init_Input(start, start + src_sz);
-
     if (!Decode(total_size))
         return false;
 
@@ -696,17 +721,14 @@ size_t _readLZ(int hf, void*& d, size_t size)
 {
     // Read file in memory
     u8* data = (u8*)xr_malloc(size);
-    _read(hf, data, size);
-
-    fs.Init_Input(data, data + size);
-
-    // Actual compression
-    Decode(-1);
-
-    // Flush cache
+    const auto bytes = _read(hf, data, size);
+    u8* decoded = nullptr;
+    size_t length = 0;
+    if (bytes > 0 && static_cast<size_t>(bytes) == size)
+        _decompressLZ(&decoded, &length, data, size, SIZE_MAX);
     xr_free(data);
-    d = fs.OutPointer();
-    return fs.OutSize();
+    d = decoded;
+    return length;
 }
 
 #undef N
