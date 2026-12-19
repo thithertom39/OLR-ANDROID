@@ -235,7 +235,7 @@ BOOL CSE_Abstract::Spawn_Read(NET_Packet& tNetPacket)
     tNetPacket.r_stringZ(s_name);
 
     string256 temp;
-    tNetPacket.r_stringZ(temp);
+    tNetPacket.r_stringZ_s(temp);
     set_name_replace(temp);
     u8 temp_gt;
     tNetPacket.r_u8(temp_gt /*s_gameid*/);

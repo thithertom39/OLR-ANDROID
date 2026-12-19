@@ -81,11 +81,7 @@ class XRCORE_API NET_Packet
 public:
     IIniFileStream* inistream{};
 
-    void construct(const void* data, unsigned size)
-    {
-        memcpy(B.data, data, size);
-        B.count = size;
-    }
+    void construct(const void* data, unsigned size);
 
     NET_Buffer B{};
     u32 r_pos{};

@@ -102,7 +102,7 @@ CSE_ALifeDynamicObject* CALifeObjectRegistry::get_object(IReader& file_stream)
     R_ASSERT2(M_SPAWN == u_id, "Invalid packet ID (!= M_SPAWN)");
 
     string64 s_name;
-    tNetPacket.r_stringZ(s_name);
+    tNetPacket.r_stringZ_s(s_name);
 #ifdef DEBUG
     if (psAI_Flags.test(aiALife))
     {

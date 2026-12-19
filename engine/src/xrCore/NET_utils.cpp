@@ -1,21 +1,44 @@
 #include "stdafx.h"
 #pragma hdrstop
 #include "net_utils.h"
+#include <cstring>
 #include "xrCommon/math_funcs.h"
 #include "xrCore/_compressed_normal.h"
 
 // ---NET_Packet
+
+namespace
+{
+u32 packet_string_bytes(const NET_Packet& packet)
+{
+    const auto& buffer = packet.B;
+    CHECK_OR_EXIT(buffer.count <= sizeof(buffer.data) && packet.r_pos < buffer.count, "Invalid packet string offset");
+    const u8* start = buffer.data + packet.r_pos;
+    const auto* end = static_cast<const u8*>(std::memchr(start, 0, buffer.count - packet.r_pos));
+    CHECK_OR_EXIT(end, "Unterminated packet string");
+    return static_cast<u32>(end - start) + 1;
+}
+}
+
+void NET_Packet::construct(const void* data, unsigned size)
+{
+    CHECK_OR_EXIT(size <= sizeof(B.data) && (!size || data), "Invalid packet length");
+    if (size)
+        CopyMemory(B.data, data, size);
+    B.count = size;
+    r_pos = 0;
+}
 
 // writing
 
 void NET_Packet::w(const void* p, u32 count)
 {
     R_ASSERT(inistream == NULL || w_allow);
-    VERIFY(p && count);
-    VERIFY(B.count + count < NET_PacketSizeLimit);
-    CopyMemory(&B.data[B.count], p, count);
+    CHECK_OR_EXIT(B.count <= sizeof(B.data) && count <= sizeof(B.data) - B.count && (!count || p),
+        "Packet write exceeds capacity");
+    if (count)
+        CopyMemory(B.data + B.count, p, count);
     B.count += count;
-    VERIFY(B.count < NET_PacketSizeLimit);
 }
 
 void NET_Packet::w_float_q16(float a, float min, float max)
@@ -129,8 +152,10 @@ u32 NET_Packet::r_begin(u16& type) // returns time of receiving
 
 void NET_Packet::w_seek(u32 pos, const void* p, u32 count)
 {
-    VERIFY(p && count && (pos + count <= B.count));
-    CopyMemory(&B.data[pos], p, count);
+    CHECK_OR_EXIT(B.count <= sizeof(B.data) && pos <= B.count && count <= B.count - pos && (!count || p),
+        "Packet patch exceeds written data");
+    if (count)
+        CopyMemory(B.data + pos, p, count);
     //. INI_ASSERT (w_seek)
 }
 
@@ -138,8 +163,7 @@ void NET_Packet::r_seek(u32 pos)
 {
     INI_ASSERT(r_seek)
     //AVO: changed changed condition to <= as all net packet script utils are using r_seek(0) to read the entire packet.
-    VERIFY(pos <= B.count);
-    //VERIFY(pos < B.count);
+    CHECK_OR_EXIT(B.count <= sizeof(B.data) && pos <= B.count, "Invalid packet read position");
     r_pos = pos;
 }
 
@@ -152,10 +176,11 @@ u32 NET_Packet::r_tell()
 void NET_Packet::r(void* p, u32 count)
 {
     R_ASSERT(inistream == NULL);
-    VERIFY(p && count);
-    CopyMemory(p, &B.data[r_pos], count);
+    CHECK_OR_EXIT(B.count <= sizeof(B.data) && r_pos <= B.count && count <= B.count - r_pos && (!count || p),
+        "Packet read exceeds written data");
+    if (count)
+        CopyMemory(p, B.data + r_pos, count);
     r_pos += count;
-    VERIFY(r_pos <= B.count);
 }
 
 bool NET_Packet::r_eof()
@@ -167,14 +192,15 @@ bool NET_Packet::r_eof()
 u32 NET_Packet::r_elapsed()
 {
     INI_ASSERT(r_elapsed)
-    return (B.count - r_pos);
+    CHECK_OR_EXIT(B.count <= sizeof(B.data) && r_pos <= B.count, "Invalid packet size or cursor");
+    return B.count - r_pos;
 }
 
 void NET_Packet::r_advance(u32 size)
 {
     INI_ASSERT(r_advance)
+    CHECK_OR_EXIT(size <= r_elapsed(), "Advance beyond packet end");
     r_pos += size;
-    VERIFY(r_pos <= B.count);
 }
 
 // reading - utilities
@@ -397,9 +423,7 @@ void NET_Packet::r_stringZ(pstr S)
 {
     if (!inistream)
     {
-        pcstr data = pcstr(&B.data[r_pos]);
-        size_t len = xr_strlen(data);
-        r(S, (u32)len + 1);
+        r(S, packet_string_bytes(*this));
     }
     else
     {
@@ -411,8 +435,9 @@ void NET_Packet::r_stringZ(xr_string& dest)
 {
     if (!inistream)
     {
-        dest = pcstr(&B.data[r_pos]);
-        r_advance(u32(dest.size() + 1));
+        const u32 bytes = packet_string_bytes(*this);
+        dest.assign(pcstr(B.data + r_pos), bytes - 1);
+        r_advance(bytes);
     }
     else
     {
@@ -426,8 +451,9 @@ void NET_Packet::r_stringZ(shared_str& dest)
 {
     if (!inistream)
     {
-        dest = pcstr(&B.data[r_pos]);
-        r_advance(dest.size() + 1);
+        const u32 bytes = packet_string_bytes(*this);
+        dest = pcstr(B.data + r_pos);
+        r_advance(bytes);
     }
     else
     {
@@ -441,9 +467,7 @@ void NET_Packet::skip_stringZ()
 {
     if (!inistream)
     {
-        pcstr data = pcstr(&B.data[r_pos]);
-        u32 len = xr_strlen(data);
-        r_advance(len + 1);
+        r_advance(packet_string_bytes(*this));
     }
     else
     {
@@ -478,8 +502,7 @@ void NET_Packet::r_stringZ_s(pstr string, u32 const size)
         return;
     }
 
-    pcstr data = pcstr(B.data + r_pos);
-    u32 length = xr_strlen(data);
-    R_ASSERT2((length + 1) <= size, "buffer overrun");
-    r(string, length + 1);
+    const u32 bytes = packet_string_bytes(*this);
+    CHECK_OR_EXIT(string && bytes <= size, "Packet string exceeds destination");
+    r(string, bytes);
 }

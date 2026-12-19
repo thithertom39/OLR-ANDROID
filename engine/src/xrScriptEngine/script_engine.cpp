@@ -351,6 +351,37 @@ lua_State* L, LPCSTR caBuffer, size_t tSize, LPCSTR caScriptName, LPCSTR caNameS
 }
 
 #ifdef XR_PLATFORM_ANDROID
+// Original OLR game.spawn records may end after the native state. The
+// Lua writers append an optional time flag or a respawn count to new saves.
+// Leave a present field (including its required payload) entirely to Lua.
+static xr_string patch_olr_spawn_readers(std::string_view source, bool zones)
+{
+    xr_string patched(source.data(), source.size());
+    bool changed = false;
+    auto guard = [&](pcstr method, pcstr base, pcstr field)
+    {
+        const auto begin = patched.find(method);
+        if (begin == xr_string::npos)
+            return;
+        const auto end = patched.find("\nend", begin);
+        const auto native = patched.find(base, begin);
+        const auto read = patched.find(field, begin);
+        if (end == xr_string::npos || native >= read || read >= end ||
+            patched.find("packet:r_eof()", begin) < end)
+            return;
+        patched.insert(read, "if packet:r_eof() then return end\n\t");
+        changed = true;
+    };
+    if (zones)
+    {
+        guard("function se_zone_anom:STATE_Read(", "cse_anomalous_zone.STATE_Read(", "local flag = packet:r_u8()");
+        guard("function se_zone_visual:STATE_Read(", "cse_zone_visual.STATE_Read(", "local flag = packet:r_u8()");
+    }
+    else
+        guard("function se_respawn:STATE_Read(", "cse_alife_smart_zone.STATE_Read(", "local table_size = packet:r_u8()");
+    return changed ? patched : xr_string{};
+}
+
 static xr_string patch_olr_save_dialog(std::string_view script)
 {
     constexpr std::string_view method = "function save_dialog:SaveFile(fileName)";
@@ -422,13 +453,17 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
             patched = patch_olr_save_dialog(source);
         else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
             patched = patch_olr_load_menu(source);
+        else if (!xr_strcmp(caNameSpaceName, "se_zones") || !xr_strcmp(caNameSpaceName, "se_respawn"))
+            patched = patch_olr_spawn_readers(source, !xr_strcmp(caNameSpaceName, "se_zones"));
         if (!patched.empty())
         {
             source = std::string_view(patched.data(), patched.size());
             if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
-            else
+            else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
                 Msg("* [olr-save] Refreshing reused load dialogs for %s", caScriptName);
+            else
+                Msg("* [olr-spawn] Legacy optional fields enabled for %s", caNameSpaceName);
         }
     }
 #endif
