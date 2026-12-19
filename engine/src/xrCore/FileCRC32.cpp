@@ -3,10 +3,12 @@
 
 void getFileCrc32(IReader* F, pcstr filePath, u32& outCrc, bool parseIncludes)
 {
-    outCrc = crc32(F->pointer(), F->length(), outCrc);
+    CHECK_OR_EXIT(F && F->length() <= UINT32_MAX, "Invalid reader for whole-file CRC32");
+    outCrc = crc32(F->begin(), static_cast<u32>(F->length()), outCrc);
     string4096 str;
     if (parseIncludes)
     {
+        F->rewind();
         while (!F->eof())
         {
             F->r_string(str, sizeof str);
