@@ -1,5 +1,6 @@
 #include "stdafx.h"
 #include "stream_reader.h"
+#include <cstring>
 #include "xrCore/_std_extensions.h"
 
 #if defined(XR_PLATFORM_POSIX)
@@ -138,39 +139,29 @@ u32 CStreamReader::find_chunk(u32 ID, bool* bCompressed)
 }
 void CStreamReader::r_stringZ(shared_str& dest)
 {
-    char* dest_str = nullptr;
-    size_t current_str_size = 0;
-    u8* end_str = nullptr;
-    do
+    xr_string pending;
+    while (elapsed() > 0)
     {
-        u8* end_ptr = m_start_pointer + m_current_window_size;
-        end_str = m_current_pointer;
-        while (end_str < end_ptr)
+        const size_t position = tell();
+        if (m_current_pointer == m_start_pointer + m_current_window_size)
+            remap(position);
+
+        // A page-aligned window can extend beyond the logical archive entry.
+        const size_t available = std::min(m_file_size - position,
+            m_current_window_size - static_cast<size_t>(m_current_pointer - m_start_pointer));
+        const auto* first = reinterpret_cast<const char*>(m_current_pointer);
+        const auto* zero = static_cast<const char*>(std::memchr(first, 0, available));
+        const size_t count = zero ? static_cast<size_t>(zero - first) : available;
+        CHECK_OR_EXIT(count < 4096 - pending.size(), "Streamed string exceeds 4095 bytes");
+        if (!zero || !pending.empty())
+            pending.append(first, count);
+        m_current_pointer += count;
+        if (zero)
         {
-            if ((*end_str == 0) && (!dest_str))
-            {
-                dest = reinterpret_cast<char*>(m_current_pointer);
-                m_current_pointer = ++end_str;
-                return;
-            }
-            else if (*end_str == 0)
-            {
-                ++end_str; // copying with ending zero
-                break;
-            }
-            ++end_str;
+            dest = pending.empty() ? first : pending.c_str();
+            ++m_current_pointer;
+            return;
         }
-        if (!dest_str) // first iteration
-            dest_str = static_cast<char*>(xr_alloca(4096));
-
-        const size_t current_chunk_size = static_cast<size_t>(end_ptr - m_current_pointer);
-        R_ASSERT(current_str_size + current_chunk_size <= 4096);
-
-        CopyMemory(dest_str, m_current_pointer, current_chunk_size);
-        current_str_size += current_chunk_size;
-        remap(m_current_offset_from_start + current_chunk_size);
-        VERIFY(m_current_pointer == m_start_pointer);
-    } while (*(end_str - 1) == 0);
-    dest = dest_str;
-    m_current_pointer = end_str;
+    }
+    CHECK_OR_EXIT(false, "Unterminated string in streamed resource");
 }

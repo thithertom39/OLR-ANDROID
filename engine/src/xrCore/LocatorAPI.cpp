@@ -201,7 +201,9 @@ CLocatorAPI::CLocatorAPI() :
 #elif defined(XR_PLATFORM_APPLE)
     dwAllocGranularity = getpagesize();
 #elif defined(XR_PLATFORM_POSIX)
-    dwAllocGranularity = sysconf(_SC_PAGE_SIZE);
+    const long page = sysconf(_SC_PAGE_SIZE);
+    CHECK_OR_EXIT(page > 0 && static_cast<unsigned long>(page) <= UINT32_MAX, "Invalid system page size");
+    dwAllocGranularity = static_cast<u32>(page);
 #else
 #   error Select or add implementation for your platform
 #endif
@@ -1537,14 +1539,12 @@ void CLocatorAPI::file_from_archive(IReader*& R, pcstr fname, const file& desc)
 
     // Archived one
     archive& A = m_archives[desc.vfs];
-    size_t start = desc.ptr / dwAllocGranularity * dwAllocGranularity;
-    const size_t entryEnd = size_t(desc.ptr) + desc.size_compressed;
-    size_t end = entryEnd / dwAllocGranularity;
-    if (entryEnd % dwAllocGranularity)
-        end += 1;
-    end *= dwAllocGranularity;
-    if (end > A.size)
-        end = A.size;
+    CHECK_OR_EXIT(desc.size_real && desc.size_compressed && desc.ptr <= A.size &&
+        desc.size_compressed <= A.size - desc.ptr, make_string("Invalid archive range for '%s'", fname));
+    const size_t start = desc.ptr - desc.ptr % dwAllocGranularity;
+    size_t end = size_t(desc.ptr) + desc.size_compressed;
+    if (const size_t remainder = end % dwAllocGranularity)
+        end += std::min(dwAllocGranularity - remainder, A.size - end);
     const size_t sz = end - start;
 #if defined(XR_PLATFORM_WINDOWS)
     u8* ptr = (u8*)MapViewOfFile(A.hSrcMap, FILE_MAP_READ, 0, start, sz);
@@ -1599,7 +1599,7 @@ void CLocatorAPI::file_from_archive(IReader*& R, pcstr fname, const file& desc)
 void CLocatorAPI::file_from_archive(CStreamReader*& R, pcstr fname, const file& desc)
 {
     archive& A = m_archives[desc.vfs];
-    R_ASSERT2(desc.size_compressed == desc.size_real,
+    CHECK_OR_EXIT(desc.size_compressed == desc.size_real,
         make_string("cannot use stream reading for compressed data %s, do not compress data to be streamed", fname));
 
     R = xr_new<CStreamReader>();
