@@ -321,7 +321,7 @@ public:
         const size_t dwSize = ((implementation_type*)this)->find_chunk(ID);
         if (dwSize != 0)
         {
-            R_ASSERT(dwSize == dest_size);
+            CHECK_OR_EXIT(dwSize == dest_size, "Unexpected chunk size in r_chunk_safe");
             r(dest, dwSize);
             return true;
         }
@@ -374,17 +374,17 @@ public:
     IC size_t tell() const { return Pos; }
     IC void seek(size_t ptr)
     {
+        CHECK_OR_EXIT(ptr <= Size, "Seek past the end of IReader");
         Pos = ptr;
-        VERIFY(Pos <= Size);
     }
     IC size_t length() const { return Size; }
-    IC void* pointer() const { return &(data[Pos]); }
+    IC void* pointer() const { return Pos ? data + Pos : data; }
     IC void* begin() const { return data; }
-    IC void* end() const { return data + Size; }
+    IC void* end() const { return Size ? data + Size : data; }
     IC void advance(size_t cnt)
     {
+        CHECK_OR_EXIT(Pos <= Size && cnt <= Size - Pos, "Advance past the end of IReader");
         Pos += cnt;
-        VERIFY(Pos <= Size);
     }
 
 public:

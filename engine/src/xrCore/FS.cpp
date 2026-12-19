@@ -1,6 +1,8 @@
 #include "stdafx.h"
 #pragma hdrstop
 
+#include <cerrno>
+#include <cstring>
 #include "FS_internal.h"
 #include "FS_impl.h"
 
@@ -100,6 +102,23 @@ static int open_internal(pcstr fn, int& handle)
 #endif
 }
 
+static bool reader_file_size(int fd, size_t& size)
+{
+#if defined(XR_PLATFORM_POSIX)
+    struct stat info{};
+    if (::fstat(fd, &info) || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+        static_cast<uint64_t>(info.st_size) > SIZE_MAX)
+        return false;
+    size = static_cast<size_t>(info.st_size);
+#else
+    const auto length = _filelength(fd);
+    if (length < 0)
+        return false;
+    size = static_cast<size_t>(length);
+#endif
+    return true;
+}
+
 bool file_handle_internal(pcstr file_name, size_t& size, int& file_handle)
 {
     if (open_internal(file_name, file_handle))
@@ -109,30 +128,31 @@ bool file_handle_internal(pcstr file_name, size_t& size, int& file_handle)
             return (false);
     }
 
-    size = _filelength(file_handle);
-    return (true);
+    if (reader_file_size(file_handle, size))
+        return true;
+    _close(file_handle);
+    return false;
 }
 
 void* FileDownload(pcstr file_name, const int& file_handle, size_t& file_size)
 {
-    void* buffer = xr_malloc(file_size);
-
-    const auto r_bytes = _read(file_handle, buffer, file_size);
-    R_ASSERT3(file_size == static_cast<size_t>(r_bytes), "Can't read from file : ", file_name);
-
-    // file_size = r_bytes;
-
-    R_ASSERT3(!_close(file_handle), "can't close file : ", file_name);
-
-    return (buffer);
+    void* buffer = xr_malloc(file_size ? file_size : 1);
+    const auto bytes = _read(file_handle, buffer, file_size);
+    const int closed = _close(file_handle);
+    CHECK_OR_EXIT(bytes >= 0 && static_cast<size_t>(bytes) == file_size && !closed,
+        make_string("Cannot read complete file '%s' (%zu bytes)", file_name, file_size));
+    return buffer;
 }
 
 void* FileDownload(pcstr file_name, size_t* buffer_size)
 {
     int file_handle;
-    R_ASSERT3(file_handle_internal(file_name, *buffer_size, file_handle), "can't open file : ", file_name);
-
-    return (FileDownload(file_name, file_handle, *buffer_size));
+    size_t length;
+    CHECK_OR_EXIT(file_handle_internal(file_name, length, file_handle),
+        make_string("Cannot open or size file '%s'", file_name));
+    if (buffer_size)
+        *buffer_size = length;
+    return FileDownload(file_name, file_handle, length);
 }
 
 typedef char MARK[9];
@@ -155,18 +175,15 @@ void* FileDecompress(pcstr fn, pcstr sign, size_t* size)
     mk_mark(M, sign);
 
     int H = _open(fn, O_BINARY | O_RDONLY);
-    R_ASSERT2(H > 0, fn);
-    std::ignore = _read(H, &F, 8);
-    if (strncmp(M, F, 8) != 0)
-    {
-        F[8] = 0;
-        Msg("FATAL: signatures doesn't match, file(%s) / requested(%s)", F, sign);
-    }
-    R_ASSERT(strncmp(M, F, 8) == 0);
+    size_t fileSize;
+    CHECK_OR_EXIT(H >= 0 && reader_file_size(H, fileSize) && fileSize >= 12 &&
+        _read(H, &F, 8) == 8, "Incomplete compressed file header");
+    CHECK_OR_EXIT(strncmp(M, F, 8) == 0, make_string("Invalid signature in compressed file '%s'", fn));
 
     void* ptr = 0;
-    const size_t SZ = _readLZ(H, ptr, _filelength(H) - 8);
+    const size_t SZ = _readLZ(H, ptr, fileSize - 8);
     _close(H);
+    CHECK_OR_EXIT(ptr && SZ, "Cannot decode compressed file");
     if (size)
         *size = SZ;
     return ptr;
@@ -291,28 +308,26 @@ void IWriter::VPrintf(const char* format, va_list args)
 
 //---------------------------------------------------
 // base stream
+static IReader* read_chunk_view(IReader& source, size_t size, bool compressed)
+{
+    CHECK_OR_EXIT(size <= source.length() - source.tell(), "Chunk extends beyond its parent reader");
+    const size_t next = source.tell() + size;
+    if (!compressed)
+        return xr_new<IReader>(source.pointer(), size, next);
+
+    u8* dest = nullptr;
+    size_t decoded = 0;
+    CHECK_OR_EXIT(_decompressLZ(&dest, &decoded, source.pointer(), size), "Cannot decode compressed chunk");
+    return xr_new<CTempReader>(dest, decoded, next);
+}
+
 IReader* IReader::open_chunk(u32 ID)
 {
-    bool bCompressed;
+    bool compressed = false;
+    const size_t size = find_chunk(ID, &compressed);
+    return size ? read_chunk_view(*this, size, compressed) : nullptr;
+}
 
-    const size_t dwSize = find_chunk(ID, &bCompressed);
-    if (dwSize != 0)
-    {
-        if (bCompressed)
-        {
-            u8* dest;
-            size_t dest_sz;
-            _decompressLZ(&dest, &dest_sz, pointer(), dwSize);
-            return xr_new<CTempReader>(dest, dest_sz, tell() + dwSize);
-        }
-        else
-        {
-            return xr_new<IReader>(pointer(), dwSize, tell() + dwSize);
-        }
-    }
-    else
-        return 0;
-};
 void IReader::close()
 {
     IReader* self = this;
@@ -346,27 +361,18 @@ IReader* IReader::open_chunk_iterator(u32& ID, IReader* _prev)
     if (elapsed() < 8)
         return NULL;
     ID = r_u32();
-    const size_t _size = r_u32();
-    if (ID & CFS_CompressMark)
-    {
-        // compressed
-        u8* dest;
-        size_t dest_sz;
-        _decompressLZ(&dest, &dest_sz, pointer(), _size);
-        return xr_new<CTempReader>(dest, dest_sz, tell() + _size);
-    }
-    else
-    {
-        // normal
-        return xr_new<IReader>(pointer(), _size, tell() + _size);
-    }
+    const size_t size = r_u32();
+    return read_chunk_view(*this, size, (ID & CFS_CompressMark) != 0);
 }
 
 void IReader::r(void* p, size_t cnt)
 {
-    VERIFY(Pos + cnt <= Size);
+    if (!cnt)
+        return;
+    CHECK_OR_EXIT(data && p && Pos <= Size && cnt <= Size - Pos,
+        make_string("Invalid IReader read (offset=%zu, bytes=%zu, length=%zu)", Pos, cnt, Size));
     CopyMemory(p, pointer(), cnt);
-    advance(cnt);
+    Pos += cnt;
 #ifdef DEBUG
     bool bShow = false;
     if (dynamic_cast<CFileReader*>(this))
@@ -400,63 +406,74 @@ IC size_t IReader::advance_term_string()
 }
 void IReader::r_string(char* dest, size_t tgt_sz)
 {
-    char* src = (char*)data + Pos;
-    size_t sz = advance_term_string();
-    R_ASSERT2(sz < (tgt_sz - 1), "Dest string less than needed.");
+    const char* src = data ? data + Pos : "";
+    const size_t sz = advance_term_string();
+    CHECK_OR_EXIT(dest && sz < tgt_sz, "Line exceeds destination capacity");
 #if defined(XR_PLATFORM_WINDOWS)
     R_ASSERT(!IsBadReadPtr((void*)src, sz));
 #endif
 
-    strncpy_s(dest, tgt_sz, src, sz);
+    if (sz)
+        CopyMemory(dest, src, sz);
     dest[sz] = 0;
 }
 void IReader::r_string(xr_string& dest)
 {
-    char* src = (char*)data + Pos;
-    size_t sz = advance_term_string();
+    const char* src = data ? data + Pos : "";
+    const size_t sz = advance_term_string();
     dest.assign(src, sz);
 }
+// A terminator in the next archive entry or page is not part of this reader.
+static size_t stringZ_length(const IReader& reader)
+{
+    CHECK_OR_EXIT(reader.begin() && reader.tell() < reader.length(), "Missing string at end of reader");
+    const auto* first = static_cast<const char*>(reader.pointer());
+    const auto* zero = static_cast<const char*>(std::memchr(first, 0, reader.length() - reader.tell()));
+    CHECK_OR_EXIT(zero, "Unterminated string in reader");
+    return static_cast<size_t>(zero - first);
+}
+
 void IReader::r_stringZ(char* dest, size_t tgt_sz)
 {
-    char* src = (char*)data;
-    size_t sz = xr_strlen(src);
-    R_ASSERT2(sz < tgt_sz, "Dest string less than needed.");
-    while ((src[Pos] != 0) && (!eof()))
-        *dest++ = src[Pos++];
-    *dest = 0;
-    Pos++;
+    const size_t size = stringZ_length(*this);
+    CHECK_OR_EXIT(dest && size < tgt_sz, "String exceeds destination capacity");
+    CopyMemory(dest, pointer(), size + 1);
+    Pos += size + 1;
 }
+
 void IReader::r_stringZ(shared_str& dest)
 {
-    dest = (char*)(data + Pos);
-    Pos += (dest.size() + 1);
+    const size_t size = stringZ_length(*this);
+    dest = data + Pos;
+    Pos += size + 1;
 }
+
 void IReader::r_stringZ(xr_string& dest)
 {
-    dest = (char*)(data + Pos);
-    Pos += dest.size() + 1;
-};
+    const size_t size = stringZ_length(*this);
+    dest.assign(data + Pos, size);
+    Pos += size + 1;
+}
 
 void IReader::skip_stringZ()
 {
-    char* src = (char*)data;
-    while ((src[Pos] != 0) && (!eof()))
-        Pos++;
-    Pos++;
-};
+    const size_t size = stringZ_length(*this);
+    Pos += size + 1;
+}
 
 bool IReader::try_r_string(char* dest, size_t tgt_sz)
 {
-    char* src = (char*)data + Pos;
-    size_t sz = advance_term_string();
-    if (sz >= tgt_sz)
+    const char* src = data ? data + Pos : "";
+    const size_t sz = advance_term_string();
+    if (!dest || sz >= tgt_sz)
         return false;
 
 #if defined(XR_PLATFORM_WINDOWS)
     R_ASSERT(!IsBadReadPtr((void*)src, sz));
 #endif
 
-    strncpy_s(dest, tgt_sz, src, sz);
+    if (sz)
+        CopyMemory(dest, src, sz);
     dest[sz] = 0;
 
     return true;
@@ -518,15 +535,12 @@ CVirtualFileRW::CVirtualFileRW(pcstr cFileName)
 #elif defined(XR_PLATFORM_POSIX)
     pstr conv_path = xr_strdup(cFileName);
     convert_path_separators(conv_path);
-    hSrcFile = ::open(conv_path, O_RDWR | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH); //за такое использование указателя нужно убивать, но пока пусть будет
+    hSrcFile = ::open(conv_path, O_RDWR);
     xr_free(conv_path);
-    R_ASSERT3(hSrcFile != -1, cFileName, xrDebug::ErrorToString(GetLastError()));
-    struct stat file_info;
-    ::fstat(hSrcFile, &file_info);
-    Size = file_info.st_size;
-    R_ASSERT3(Size, cFileName, xrDebug::ErrorToString(GetLastError()));
-    data = (char*)::mmap(NULL, Size, PROT_READ | PROT_WRITE, MAP_SHARED, hSrcFile, 0);
-    R_ASSERT3(data && data != MAP_FAILED, cFileName, xrDebug::ErrorToString(GetLastError()));
+    CHECK_OR_EXIT(hSrcFile >= 0 && reader_file_size(hSrcFile, Size) && Size,
+        make_string("Cannot open or size writable file '%s'", cFileName));
+    data = static_cast<char*>(::mmap(nullptr, Size, PROT_READ | PROT_WRITE, MAP_SHARED, hSrcFile, 0));
+    CHECK_OR_EXIT(data && data != MAP_FAILED, make_string("Cannot map writable file '%s' (%zu bytes, errno %d)", cFileName, Size, errno));
 #else
 #   error Select or add implementation for your platform
 #endif
@@ -573,15 +587,13 @@ CVirtualFileReader::CVirtualFileReader(pcstr cFileName)
 #elif defined(XR_PLATFORM_POSIX)
     pstr conv_path = xr_strdup(cFileName);
     convert_path_separators(conv_path);
-    hSrcFile = ::open(conv_path, O_RDONLY | O_CREAT, S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH); //за такое использование указателя нужно убивать, но пока пусть будет
+    hSrcFile = ::open(conv_path, O_RDONLY);
+    const int openError = errno;
     xr_free(conv_path);
-    R_ASSERT3(hSrcFile != -1, cFileName, xrDebug::ErrorToString(GetLastError()));
-    struct stat file_info;
-    ::fstat(hSrcFile, &file_info);
-    Size = (int)file_info.st_size;
-    R_ASSERT3(Size, cFileName, xrDebug::ErrorToString(GetLastError()));
-    data = (char*)::mmap(NULL, Size, PROT_READ, MAP_SHARED, hSrcFile, 0);
-    R_ASSERT3(data && data != MAP_FAILED, cFileName, xrDebug::ErrorToString(GetLastError()));
+    CHECK_OR_EXIT(hSrcFile >= 0, make_string("Cannot open '%s' (errno %d)", cFileName, openError));
+    CHECK_OR_EXIT(reader_file_size(hSrcFile, Size) && Size, make_string("Invalid file size for '%s'", cFileName));
+    data = static_cast<char*>(::mmap(nullptr, Size, PROT_READ, MAP_SHARED, hSrcFile, 0));
+    CHECK_OR_EXIT(data && data != MAP_FAILED, make_string("Cannot map '%s' (%zu bytes, errno %d)", cFileName, Size, errno));
 #else
 #   error Select or add implementation for your platform
 #endif

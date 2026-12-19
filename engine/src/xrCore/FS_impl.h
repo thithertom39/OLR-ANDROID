@@ -108,7 +108,8 @@ IC size_t IReaderBase<T>::find_chunk(u32 ID, bool* bCompressed)
 
     bool success = false;
 
-    if (m_last_pos != 0)
+    constexpr size_t header = 2 * sizeof(u32);
+    if (m_last_pos != 0 && m_last_pos <= impl().length() && header <= impl().length() - m_last_pos)
     {
         impl().seek(m_last_pos);
         dwType = r_u32();
@@ -123,10 +124,12 @@ IC size_t IReaderBase<T>::find_chunk(u32 ID, bool* bCompressed)
     if (!success)
     {
         rewind();
-        while (!eof())
+        while (impl().elapsed() >= static_cast<intptr_t>(header))
         {
             dwType = r_u32();
             dwSize = r_u32();
+            if (dwSize > impl().length() - impl().tell())
+                break;
             if ((dwType & (~CFS_CompressMark)) == ID)
             {
                 success = true;
@@ -145,7 +148,12 @@ IC size_t IReaderBase<T>::find_chunk(u32 ID, bool* bCompressed)
         }
     }
 
-    VERIFY(impl().tell() + dwSize <= impl().length());
+    // The cached next-chunk path also needs a release-mode bounds check.
+    if (dwSize > impl().length() - impl().tell())
+    {
+        m_last_pos = 0;
+        return 0;
+    }
     if (bCompressed)
         *bCompressed = dwType & CFS_CompressMark;
 
