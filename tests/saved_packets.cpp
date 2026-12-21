@@ -45,10 +45,36 @@ static void mutate(const u8* data, size_t size)
     printf("  rejected %zu truncated prefixes and 7 corrupt variants\n", size);
 }
 
+// Build a structurally damaged test fixture with a valid LZO envelope.
+// Never overwrite a file. The caller supplies only a disposable scratch path.
+static void save_bad_copy(const char* name, u32 (&header)[3], std::vector<u8>& raw, const u8* actor, size_t size)
+{
+    const size_t offset = actor - raw.data();
+    REQUIRE(offset <= raw.size() && size <= raw.size() - offset);
+    const size_t section = strlen(reinterpret_cast<const char*>(actor)) + 1;
+    const size_t alias = strlen(reinterpret_cast<const char*>(actor + section)) + 1;
+    const size_t client = section + alias + 34 + 2 + 6;
+    REQUIRE(client + 2 <= size);
+    const u16 bad = 65535;
+    memcpy(raw.data() + offset + client, &bad, sizeof bad);
+    REQUIRE(!olr_save::valid_spawn_packet(actor, size));
+    size_t capacity = raw.size() + raw.size()/16 + 67;
+    std::vector<u8> compressed(capacity);
+    REQUIRE(rtc_compress_checked(compressed.data(), capacity, raw.data(), raw.size()));
+    std::vector<u8> check(raw.size());
+    REQUIRE(rtc_decompress_checked(check.data(), check.size(), compressed.data(), capacity));
+    REQUIRE(check == raw);
+    FILE* f = fopen(name, "wbx");
+    REQUIRE(f && fwrite(header, 1, sizeof header, f) == sizeof header);
+    REQUIRE(fwrite(compressed.data(), 1, capacity, f) == capacity && !fclose(f));
+    printf("PASS corrupt copy: client length=65535 at raw offset %zu, valid LZO round trip\n", offset + client);
+}
+
 int main(int argc, char** argv)
 {
     REQUIRE(argc > 1);
-    for (int i = 1; i < argc; ++i)
+    const bool fixture = argc == 4 && !strcmp(argv[1], "--bad-copy");
+    for (int i = fixture ? 2 : 1; i < argc; ++i)
     {
         FILE* f = fopen(argv[i], "rb");
         REQUIRE(f && !fseek(f, 0, SEEK_END));
@@ -77,6 +103,12 @@ int main(int argc, char** argv)
             }
             if (!j)
                 mutate(data, spawn-2);
+            if (!j && fixture)
+            {
+                save_bad_copy(argv[3], header, raw, data, spawn-2);
+                objects->close();
+                return 0;
+            }
             objects->advance(spawn-2);
             const auto update = objects->r_u16();
             REQUIRE(update >= 2 && objects->r_u16() == M_UPDATE);

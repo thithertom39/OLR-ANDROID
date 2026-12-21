@@ -2,6 +2,8 @@
 # Optional -SessionLog validates the actual game call on the stock OLR 2.5 FIXX 59 fixture.
 param(
     [switch]$ReaderBounds,
+    [switch]$PacketBounds,
+    [switch]$SavedPackets,
     [string]$Output = "mtl-test",
     [string]$CoreDir = "$PSScriptRoot/../engine/bin/aarch64/Release",
     [string[]]$SessionLog = @()
@@ -26,7 +28,7 @@ foreach ($path in $SessionLog) {
 }
 
 $root = (Resolve-Path "$PSScriptRoot/..").Path
-$source = if ($ReaderBounds) { "reader_bounds.cpp" } else { "gamemtl_mapping.cpp" }
+$source = if ($SavedPackets) { "saved_packets.cpp" } elseif ($PacketBounds) { "packet_bounds.cpp" } elseif ($ReaderBounds) { "reader_bounds.cpp" } else { "gamemtl_mapping.cpp" }
 $ndk = "$env:ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/windows-x86_64"
 & "$ndk/bin/clang++.exe" --target=aarch64-none-linux-android24 "--sysroot=$ndk/sysroot" -std=c++17 -O2 -g -DNDEBUG `
     -DANDROID -DXRAY_EXCEPTIONS=1 -fdelayed-template-parsing -Wno-attributes -Wno-inconsistent-missing-override `

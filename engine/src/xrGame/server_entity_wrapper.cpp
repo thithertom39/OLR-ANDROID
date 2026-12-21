@@ -51,32 +51,28 @@ void CServerEntityWrapper::load(IReader& stream)
 {
     NET_Packet net_packet;
     u16 ID;
-    IReader* chunk;
-
-    chunk = stream.open_chunk(0);
-
-    net_packet.B.count = chunk->r_u16();
-    chunk->r(net_packet.B.data, net_packet.B.count);
-
-    chunk->close();
+    auto read_packet = [&](u32 index) {
+        IReader* chunk = stream.open_chunk(index);
+        CHECK_OR_EXIT(chunk && chunk->length() >= sizeof(u16), "Missing spawn packet length");
+        const u16 bytes = chunk->r_u16();
+        CHECK_OR_EXIT(bytes >= sizeof(u16) && bytes <= chunk->elapsed(), "Truncated spawn packet");
+        net_packet.construct(chunk->pointer(), bytes);
+        chunk->close();
+    };
+    read_packet(0);
 
     net_packet.r_begin(ID);
     R_ASSERT2(M_SPAWN == ID, "Invalid packet ID (!= M_SPAWN)!");
 
     string64 s_name;
-    net_packet.r_stringZ(s_name);
+    net_packet.r_stringZ_s(s_name);
 
     m_object = F_entity_Create(s_name);
 
     R_ASSERT3(m_object, "Can't create entity.", s_name);
     m_object->Spawn_Read(net_packet);
 
-    chunk = stream.open_chunk(1);
-
-    net_packet.B.count = chunk->r_u16();
-    chunk->r(net_packet.B.data, net_packet.B.count);
-
-    chunk->close();
+    read_packet(1);
 
     net_packet.r_begin(ID);
     R_ASSERT2(M_UPDATE == ID, "Invalid packet ID (!= M_UPDATE)!");

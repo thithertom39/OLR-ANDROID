@@ -21,7 +21,7 @@ CSE_Abstract* xrServer::Process_spawn(
     {
         // read spawn information
         string64 s_name;
-        P.r_stringZ(s_name);
+        P.r_stringZ_s(s_name);
         // create entity
         E = entity_Create(s_name);
         R_ASSERT3(E, "Can't create entity.", s_name);
