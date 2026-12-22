@@ -46,7 +46,7 @@ void CUITalkWnd::InitTalkWnd()
 void CUITalkWnd::InitTalkDialog()
 {
     m_pActor = Actor();
-    if (m_pActor && !m_pActor->IsTalking())
+    if (!m_pActor || !m_pActor->IsTalking() || !m_pActor->GetTalkPartner())
         return;
 
     m_pOurInvOwner = smart_cast<CInventoryOwner*>(m_pActor);
@@ -193,6 +193,7 @@ void CUITalkWnd::Update()
     if (g_actor && m_pActor && !m_pActor->IsTalking())
     {
         StopTalk();
+        return;
     }
     else
     {
@@ -200,7 +201,10 @@ void CUITalkWnd::Update()
         CGameObject* pOtherGO = smart_cast<CGameObject*>(m_pOthersInvOwner);
 
         if (NULL == pOurGO || NULL == pOtherGO)
+        {
             HideDialog();
+            return;
+        }
     }
 
     CUIGameSP* pGameSP = smart_cast<CUIGameSP*>(CurrentGameUI());
@@ -269,10 +273,9 @@ void CUITalkWnd::AskQuestion()
         if ((UITalkDialogWnd->m_ClickedQuestionID == "") ||
             (!m_pOurDialogManager->HaveAvailableDialog(UITalkDialogWnd->m_ClickedQuestionID)))
         {
-            string128 s;
-            xr_sprintf(s, "ID = [%s] of selected question is out of range of available dialogs ",
-                UITalkDialogWnd->m_ClickedQuestionID.c_str());
-            VERIFY2(FALSE, s);
+            Msg("! Talk topic '%s' is no longer available", UITalkDialogWnd->m_ClickedQuestionID.c_str());
+            NeedUpdateQuestions();
+            return;
         }
 
         m_pCurrentDialog = m_pOurDialogManager->GetDialogByID(UITalkDialogWnd->m_ClickedQuestionID);
@@ -294,7 +297,7 @@ void CUITalkWnd::SayPhrase(const shared_str& phrase_id)
     AddAnswer(m_pCurrentDialog->GetPhraseText(phrase_id), m_pOurInvOwner->Name());
     m_pOurDialogManager->SayPhrase(m_pCurrentDialog, phrase_id);
     //если диалог завершился, перейти в режим выбора темы
-    if (m_pCurrentDialog->IsFinished())
+    if (m_pCurrentDialog && m_pCurrentDialog->IsFinished())
         ToTopicMode();
 }
 

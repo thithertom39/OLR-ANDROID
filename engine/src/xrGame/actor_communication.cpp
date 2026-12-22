@@ -197,7 +197,35 @@ void CActor::UpdateAvailableDialogs(CPhraseDialogManager* partner)
 
     if (m_known_info_registry->registry().objects_ptr())
     {
-        auto& infoPortionRegistry = *m_known_info_registry->registry().objects_ptr();
+#ifdef XR_PLATFORM_ANDROID
+        // Older builds stored UI implementation names as persistent game
+        // events. A mod may define either ID, so check before retiring it.
+        if (strstr(Core.Params, "-olr"))
+        {
+            for (const char* legacy : {"ui_talk_show", "eptTasks"})
+            {
+                const shared_str id(legacy);
+                if (!HasInfo(id))
+                    continue;
+                bool defined = false;
+                for (int i = 0; i <= CInfoPortion::GetMaxIndex(); ++i)
+                {
+                    if (CInfoPortion::GetByIndex(i)->id == id)
+                    {
+                        defined = true;
+                        break;
+                    }
+                }
+                if (!defined)
+                {
+                    Msg("* [olr] Retiring obsolete UI event %s", legacy);
+                    OnDisableInfo(id);
+                }
+            }
+        }
+#endif
+        // Preconditions run Lua and can modify the live registry.
+        const auto infoPortionRegistry = *m_known_info_registry->registry().objects_ptr();
         for (const INFO_DATA& info_data : infoPortionRegistry)
         {
             //подгрузить кусочек информации с которым мы работаем
