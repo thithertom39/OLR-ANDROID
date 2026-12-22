@@ -25,6 +25,8 @@ local function packet()
             self.data=self.data..s
         end
     end
+    function p:r_u8() self.pos=self.pos+1 return assert(self.data:byte(self.pos)) end
+    function p:w_u8(v) self.data=self.data..string.char(v) end
     return p
 end
 
@@ -70,5 +72,37 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
     env.set_invbox_data(x,a)
     env.set_invbox_data(y,b)
     assert(a.done and b.done)
-    print("PASS",name)
+    include("parse_shape_packet")
+    include("fill_shape_packet")
+    include("parse_trader_packet")
+    include("fill_trader_packet")
+    if name=="m_net_utils" then
+        include("get_restrictor_params")
+        include("set_restrictor_params")
+    end
+    local cases={
+        trader="vis\0\1"..string.rep("M",4).."profile\0"..string.rep("F",4).."class\0"..string.rep("R",12).."name\0\0\1",
+        spawner="\0\1\2\23\0\44\0",
+        anomaly="\0\1"..string.rep("T",30).."\1timestamp"
+    }
+    for kind,suffix in pairs(cases) do
+        if name=="m_net_utils" then
+            include("get_"..kind.."_params")
+            include("set_"..kind.."_params")
+        end
+        include("get_"..kind.."_data")
+        include("set_"..kind.."_data")
+        local obj=box("")
+        local function bytes(value) return string.rep("X",18)..value.."\0"..string.rep("Y",8)..suffix end
+        function obj:STATE_Write(p) p.data=bytes("before") end
+        function obj:STATE_Read(p,size)
+            assert(size==#p.data and p.pos==0 and p.data==bytes("after"), kind)
+            self.done=true
+        end
+        local data=env["get_"..kind.."_data"](obj)
+        data.custom="after"
+        env["set_"..kind.."_data"](data,obj)
+        assert(obj.done)
+    end
+    print("PASS",name,"invbox trader spawner anomaly")
 end

@@ -33,7 +33,7 @@
 #include <stdarg.h>
 #include <string_view>
 #ifdef XR_PLATFORM_ANDROID
-#include "olr_inventory_box.hpp"
+#include "olr_state_packets.hpp"
 #endif
 
 Flags32 g_LuaDebug;
@@ -381,7 +381,18 @@ static xr_string patch_olr_spawn_readers(std::string_view source, bool zones)
         guard("function se_zone_visual:STATE_Read(", "cse_zone_visual.STATE_Read(", "local flag = packet:r_u8()");
     }
     else
+    {
         guard("function se_respawn:STATE_Read(", "cse_alife_smart_zone.STATE_Read(", "local table_size = packet:r_u8()");
+        // Reading back an edited live spawner replaces its list. Appending
+        // the same IDs a second time incorrectly exhausts the spawn limit.
+        constexpr std::string_view append = "table.insert(self.spawned_obj, packet:r_u16())";
+        const auto begin = patched.find("function se_respawn:STATE_Read(");
+        const auto loop = patched.find("for i=1,table_size do", begin);
+        const auto insert = patched.find(append.data(), loop);
+        const auto end = patched.find("\nend", begin);
+        if (changed && insert < end && end != xr_string::npos)
+            patched.insert(loop, "self.spawned_obj = {}\n\t");
+    }
     return changed ? patched : xr_string{};
 }
 
@@ -576,10 +587,10 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
     xr_string patched;
     if (caNameSpaceName && strstr(Core.Params, "-olr"))
     {
-        const bool inventoryBox = !xr_strcmp(caNameSpaceName, "m_net_utils") ||
+        const bool stateEditor = !xr_strcmp(caNameSpaceName, "m_net_utils") ||
             !xr_strcmp(caNameSpaceName, "amk") || !xr_strcmp(caNameSpaceName, "xrs_utils");
-        if (inventoryBox)
-            patched = patch_olr_inventory_box(source, caNameSpaceName);
+        if (stateEditor)
+            patched = patch_olr_state_packets(source, caNameSpaceName);
         else if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
             patched = patch_olr_save_dialog(source);
         else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
@@ -597,8 +608,8 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
         if (!patched.empty())
         {
             source = std::string_view(patched.data(), patched.size());
-            if (inventoryBox)
-                Msg("* [olr] Preserving inventory box state in %s", caNameSpaceName);
+            if (stateEditor)
+                Msg("* [olr] Preserving server object state in %s", caNameSpaceName);
             else if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
             else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
