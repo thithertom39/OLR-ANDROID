@@ -520,6 +520,36 @@ static xr_string patch_olr_wounded(std::string_view script)
     return patched;
 }
 
+// A generic info callback is not a reliable indicator of which trunk is
+// open. Another info portion may arrive while the search window is visible.
+static xr_string patch_olr_car_menu(std::string_view source)
+{
+    constexpr std::string_view open = "db.actor:open_inventory_box(level.object_by_id(self.box_id))";
+    constexpr std::string_view mark = "self.box_is_open = true";
+    constexpr std::string_view shown = "inventory_info == \"ui_car_body\"";
+    constexpr std::string_view hidden = "inventory_info ~= \"ui_car_body\"";
+    if (source.find("function car_binder:UpdateInvBox()") == std::string_view::npos ||
+        source.find(shown) == std::string_view::npos || source.find(hidden) == std::string_view::npos)
+        return {};
+    xr_string result(source.data(), source.size());
+    const xr_string assignment = xr_string("self.box_is_open = ") + open.data();
+    size_t pos = 0;
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto call = result.find(open.data(), pos);
+        if (call == xr_string::npos)
+            return {};
+        const auto flag = result.find_first_not_of(" \t\r\n", call + open.size());
+        if (flag == xr_string::npos || result.compare(flag, mark.size(), mark.data()) != 0)
+            return {};
+        result.replace(call, flag + mark.size() - call, assignment);
+        pos = call + assignment.size();
+    }
+    result.replace(result.find(shown.data()), shown.size(), "db.actor:is_inventory_box_open(self.box_id)");
+    result.replace(result.find(hidden.data()), hidden.size(), "not db.actor:is_inventory_box_open(self.box_id)");
+    return result;
+}
+
 static xr_string patch_olr_save_dialog(std::string_view script)
 {
     constexpr std::string_view method = "function save_dialog:SaveFile(fileName)";
@@ -597,6 +627,8 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
             patched = patch_olr_load_menu(source);
         else if (!xr_strcmp(caNameSpaceName, "esc") || !xr_strcmp(caNameSpaceName, "bar_dialogs"))
             patched = patch_olr_dialog_callbacks(source, !xr_strcmp(caNameSpaceName, "bar_dialogs"));
+        else if (!xr_strcmp(caNameSpaceName, "bind_car"))
+            patched = patch_olr_car_menu(source);
         else if (!xr_strcmp(caNameSpaceName, "bind_monster"))
             patched = patch_olr_monster_update(source);
         else if (!xr_strcmp(caNameSpaceName, "xrs_medic"))
@@ -608,7 +640,9 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
         if (!patched.empty())
         {
             source = std::string_view(patched.data(), patched.size());
-            if (stateEditor)
+            if (!xr_strcmp(caNameSpaceName, "bind_car"))
+                Msg("* [olr] Tracking the active vehicle inventory box");
+            else if (stateEditor)
                 Msg("* [olr] Preserving server object state in %s", caNameSpaceName);
             else if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);

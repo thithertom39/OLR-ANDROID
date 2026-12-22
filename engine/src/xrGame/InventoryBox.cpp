@@ -30,14 +30,17 @@ void CInventoryBox::OnEvent(NET_Packet& P, u16 type)
         u16 id;
         P.r_u16(id);
         IGameObject* itm = Level().Objects.net_Find(id);
-        VERIFY(itm);
+        CInventoryItem* pIItem = smart_cast<CInventoryItem*>(itm);
+        if (!pIItem || std::find(m_items.begin(), m_items.end(), id) != m_items.end())
+        {
+            Msg("[error] Box %u received missing or duplicate item %u", ID(), id);
+            return;
+        }
         m_items.push_back(id);
         itm->H_SetParent(this);
         itm->setVisible(FALSE);
         itm->setEnabled(FALSE);
 
-        CInventoryItem* pIItem = smart_cast<CInventoryItem*>(itm);
-        VERIFY(pIItem);
         if (CurrentGameUI())
         {
             if (CurrentGameUI()->GetActorMenu().GetMenuMode() == mmDeadBodySearch)
@@ -55,11 +58,18 @@ void CInventoryBox::OnEvent(NET_Packet& P, u16 type)
         u16 id;
         P.r_u16(id);
         IGameObject* itm = Level().Objects.net_Find(id);
-        VERIFY(itm);
-        xr_vector<u16>::iterator it;
-        it = std::find(m_items.begin(), m_items.end(), id);
-        VERIFY(it != m_items.end());
+        const auto it = std::find(m_items.begin(), m_items.end(), id);
+        if (it == m_items.end())
+        {
+            Msg("[error] Box %u cannot release unowned item %u", ID(), id);
+            return;
+        }
         m_items.erase(it);
+        if (!itm || itm->H_Parent() != this)
+        {
+            Msg("[error] Box %u lost ownership of item %u before release", ID(), id);
+            return;
+        }
 
         bool just_before_destroy = !P.r_eof() && P.r_u8();
         bool dont_create_shell = (type == GE_TRADE_SELL) || just_before_destroy;
@@ -77,7 +87,17 @@ void CInventoryBox::OnEvent(NET_Packet& P, u16 type)
 }
 
 void CInventoryBox::UpdateCL() { inherited::UpdateCL(); }
-void CInventoryBox::net_Destroy() { inherited::net_Destroy(); }
+void CInventoryBox::net_Destroy()
+{
+    // DeInitDeadBodySearchMode still needs a live box to clear in_use.
+    if (m_in_use && CurrentGameUI())
+    {
+        auto& menu = CurrentGameUI()->GetActorMenu();
+        if (menu.GetInvBox() == this && menu.IsShown())
+            menu.HideDialog();
+    }
+    inherited::net_Destroy();
+}
 #include "xrServerEntities/xrServer_Objects_ALife.h"
 bool CInventoryBox::net_Spawn(CSE_Abstract* DC)
 {
@@ -97,7 +117,15 @@ bool CInventoryBox::net_Spawn(CSE_Abstract* DC)
     return TRUE;
 }
 
-void CInventoryBox::net_Relcase(IGameObject* O) { inherited::net_Relcase(O); }
+void CInventoryBox::net_Relcase(IGameObject* O)
+{
+    // A removed item may disappear without a separate ownership event.
+    // Drop its ID before A-Life can reuse it for an unrelated object.
+    const auto it = std::find(m_items.begin(), m_items.end(), O->ID());
+    if (it != m_items.end())
+        m_items.erase(it);
+    inherited::net_Relcase(O);
+}
 #include "inventory_item.h"
 void CInventoryBox::AddAvailableItems(TIItemContainer& items_container) const
 {

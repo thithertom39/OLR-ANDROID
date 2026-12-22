@@ -119,7 +119,10 @@ void CUIActorMenu::SetMenuMode(EMenuMode mode)
         case mmInventory: DeInitInventoryMode(); break;
         case mmTrade: DeInitTradeMode(); break;
         case mmUpgrade: DeInitUpgradeMode(); break;
-        case mmDeadBodySearch: DeInitDeadBodySearchMode(); break;
+        case mmDeadBodySearch:
+            DeInitDeadBodySearchMode();
+            m_pInvBox = nullptr;
+            break;
         default: NODEFAULT; break;
         }
 

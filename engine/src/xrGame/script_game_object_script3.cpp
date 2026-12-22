@@ -37,6 +37,10 @@
 #include "level_changer.h"
 #include "HudItem.h"
 #include "player_hud.h"
+#include "InventoryBox.h"
+#include "Actor.h"
+#include "UIGameSP.h"
+#include "ui/UIActorMenu.h"
 
 /*
     New luabind makes incorrect casts in this case. He makes casts only to 'true derived class'.
@@ -379,6 +383,30 @@ luabind::class_<CScriptGameObject>& script_register_game_object2(luabind::class_
         .def("info_clear", &CScriptGameObject::info_clear)
 
         // inv box
+#ifdef XR_PLATFORM_ANDROID
+        // Both OLR vehicle interactions use the actor method. Use the same
+        // search window and closed-box rule as CActor::ActorUse.
+        .def("open_inventory_box", +[](CScriptGameObject* self, CScriptGameObject* target)
+        {
+            auto* actor = smart_cast<CActor*>(&self->object());
+            auto* box = target ? smart_cast<CInventoryBox*>(&target->object()) : nullptr;
+            auto* ui = smart_cast<CUIGameSP*>(CurrentGameUI());
+            if (!actor || actor != Actor() || !box || box->getDestroy() || box->closed() ||
+                !ui || ui->TopInputReceiver() || actor->Position().distance_to(box->Position()) > 3.f)
+                return false;
+            ui->StartCarBody(actor, box);
+            return box->in_use();
+        })
+        .def("is_inventory_box_open", +[](const CScriptGameObject* self, u16 id)
+        {
+            auto* ui = CurrentGameUI();
+            if (!ui || smart_cast<CActor*>(&self->object()) != Actor())
+                return false;
+            auto& menu = ui->GetActorMenu();
+            return menu.IsShown() && menu.GetMenuMode() == mmDeadBodySearch &&
+                menu.GetInvBox() && menu.GetInvBox()->ID() == id;
+        })
+#endif
         .def("is_inv_box_empty", &CScriptGameObject::IsInvBoxEmpty)
         .def("inv_box_closed", &CScriptGameObject::inv_box_closed)
         .def("inv_box_closed_status", &CScriptGameObject::inv_box_closed_status)
