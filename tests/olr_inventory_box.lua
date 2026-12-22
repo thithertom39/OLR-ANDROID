@@ -1,15 +1,18 @@
 -- Run using the game's LuaJIT, from the private output of olr_inventory_box.cpp.
 -- Keep fixed-size primitives opaque. Use actual bytes for the variable-length
 -- fields, including the zero terminator and any non-ASCII hint.
+-- OLR disables decimal escapes in its LuaJIT lexer.
+local byte=string.char
+local zero=byte(0)
 local function packet()
     local p = {pos=0, data=""}
     function p:w_tell() return #self.data end
     function p:r_tell() return self.pos end
     function p:r_elapsed() return #self.data-self.pos end
     function p:r_seek(i) self.pos=i end
-    function p:w_stringZ(s) self.data=self.data..s.."\0" end
+    function p:w_stringZ(s) self.data=self.data..s..zero end
     function p:r_stringZ()
-        local i=assert(self.data:find("\0",self.pos+1,true))
+        local i=assert(self.data:find(zero,self.pos+1,true))
         local s=self.data:sub(self.pos+1,i-1)
         self.pos=i
         return s
@@ -55,18 +58,18 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
     local function box(tail)
         local obj={tail=tail}
         function obj:STATE_Write(p)
-            p.data=string.rep("X",18).."cfg\0"..string.rep("Y",8).."old\0\1"..self.tail
+            p.data=string.rep("X",18)..("cfg"..zero)..string.rep("Y",8)..("old"..byte(0,1))..self.tail
         end
         function obj:STATE_Read(p,size)
             assert(size==#p.data and p.pos==0)
-            assert(p.data==string.rep("X",18).."cfg\0"..string.rep("Y",8).."new_visual\0\1"..self.tail)
+            assert(p.data==string.rep("X",18)..("cfg"..zero)..string.rep("Y",8)..("new_visual"..byte(0,1))..self.tail)
             self.done=true
         end
         function obj:UPDATE_Write() end
         function obj:UPDATE_Read() end
         return obj
     end
-    local a,b=box("\1\0inventory_box_use\0"),box("\0\1\255\192\0")
+    local a,b=box(byte(1,0).."inventory_box_use"..zero),box(byte(0,1,255,192,0))
     local x,y=env.get_invbox_data(a),env.get_invbox_data(b)
     x.visual,y.visual="new_visual","new_visual"
     env.set_invbox_data(x,a)
@@ -81,9 +84,10 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
         include("set_restrictor_params")
     end
     local cases={
-        trader="vis\0\1"..string.rep("M",4).."profile\0"..string.rep("F",4).."class\0"..string.rep("R",12).."name\0\0\1",
-        spawner="\0\1\2\23\0\44\0",
-        anomaly="\0\1"..string.rep("T",30).."\1timestamp"
+        trader="vis"..byte(0,1)..string.rep("M",4).."profile"..zero..string.rep("F",4).."class"..zero..
+            string.rep("R",12).."name"..byte(0,0,1),
+        spawner=byte(0,1,2,23,0,44,0),
+        anomaly=byte(0,1)..string.rep("T",30)..byte(1).."timestamp"
     }
     for kind,suffix in pairs(cases) do
         if name=="m_net_utils" then
@@ -93,7 +97,7 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
         include("get_"..kind.."_data")
         include("set_"..kind.."_data")
         local obj=box("")
-        local function bytes(value) return string.rep("X",18)..value.."\0"..string.rep("Y",8)..suffix end
+        local function bytes(value) return string.rep("X",18)..value..zero..string.rep("Y",8)..suffix end
         function obj:STATE_Write(p) p.data=bytes("before") end
         function obj:STATE_Read(p,size)
             assert(size==#p.data and p.pos==0 and p.data==bytes("after"), kind)

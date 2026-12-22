@@ -36,6 +36,7 @@ CUILogsWnd::~CUILogsWnd()
 {
     if (m_list)
         m_list->Clear();
+    delete_data(m_items_ready);
     delete_data(m_items_cache);
 }
 
@@ -61,6 +62,9 @@ void CUILogsWnd::Update()
     inherited::Update();
     if (m_need_reload)
         ReLoadNews();
+    // Build the next batch and attach it in the same UI update. A queued
+    // worker could outlive the tab or leave unattached rows on close.
+    PerformWork();
     if (IsShown() && m_date && m_date_caption)
     {
         if (Device.dwTimeGlobal - m_previous_time > 1000)
@@ -179,8 +183,8 @@ void CUILogsWnd::ReLoadNews()
         return;
     }
 
-    LPCSTR date_str = InventoryUtilities::GetDateAsString(m_selected_period, InventoryUtilities::edpDateToDay).c_str();
-    m_period->SetText(date_str);
+    const auto date = InventoryUtilities::GetDateAsString(m_selected_period, InventoryUtilities::edpDateToDay);
+    m_period->SetText(date.c_str());
     Fvector2 pos = m_period_caption->GetWndPos();
     pos.x = m_period->GetWndPos().x - m_period_caption->GetWidth() - m_prev_period->GetWidth() - 5.0f;
     m_period_caption->SetWndPos(pos);
@@ -229,23 +233,26 @@ void CUILogsWnd::ReLoadNews()
 
         std::for_each(m_items_cache.begin(), m_items_cache.end(), itemToCache);
     }
-    PerformWork();
 }
 
 void CUILogsWnd::PerformWork()
 {
-    if (!m_news_in_queue.empty())
+    if (m_news_in_queue.empty() || !g_actor)
+        return;
+    auto& news = g_actor->game_news_registry->registry().objects();
+    // Indices are queued in ascending order. A registry reset invalidates
+    // the remaining batch. Rebuild it from current news and filters.
+    if (m_news_in_queue.back() >= news.size())
     {
-        u32 count = _min(30, m_news_in_queue.size());
-        for (u32 i = 0; i < count; ++i)
-        {
-            GAME_NEWS_VECTOR& news_vector = Actor()->game_news_registry->registry().objects();
-            u32 idx = m_news_in_queue.back();
-            m_news_in_queue.pop_back();
-            GAME_NEWS_DATA& gn = news_vector[idx];
-
-            AddNewsItem(gn);
-        }
+        m_need_reload = true;
+        return;
+    }
+    const u32 count = _min(30, m_news_in_queue.size());
+    for (u32 i = 0; i < count; ++i)
+    {
+        const u32 idx = m_news_in_queue.back();
+        m_news_in_queue.pop_back();
+        AddNewsItem(news[idx]);
     }
 }
 

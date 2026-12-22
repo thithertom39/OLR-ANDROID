@@ -230,9 +230,9 @@ shared_str InventoryUtilities::GetGameTimeAsString(ETimePrecision timePrec, char
 shared_str InventoryUtilities::GetTimeAndDateAsString(ALife::_TIME_ID time)
 {
     string256 buf;
-    LPCSTR time_str = GetTimeAsString(time, etpTimeToMinutes).c_str();
-    LPCSTR date_str = GetDateAsString(time, edpDateToDay).c_str();
-    strconcat(sizeof(buf), buf, time_str, ", ", date_str);
+    const auto time_str = GetTimeAsString(time, etpTimeToMinutes);
+    const auto date_str = GetDateAsString(time, edpDateToDay);
+    strconcat(sizeof(buf), buf, time_str.c_str(), ", ", date_str.c_str());
     return buf;
 }
 

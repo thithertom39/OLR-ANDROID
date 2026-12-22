@@ -131,7 +131,9 @@ void CUITalkDialogWnd::InitTalkDialogWnd()
 
 void CUITalkDialogWnd::Show()
 {
-    InventoryUtilities::SendInfoToActor("ui_talk_show");
+    // OLR pairs ui_talk with ui_talk_hide. The separate Lua menu event
+    // remains ui_talk_show in CUITalkWnd.
+    InventoryUtilities::SendInfoToActor(strstr(Core.Params, "-olr") ? "ui_talk" : "ui_talk_show");
     inherited::Show(true);
     inherited::Enable(true);
 

@@ -269,6 +269,8 @@ void CUIPdaWnd::Show(bool status)
     }
     else
     {
+        if (strstr(Core.Params, "-olr") && m_sActiveSection == "eptTasks")
+            InventoryUtilities::SendInfoToActor("ui_pda_jobs_hide");
         InventoryUtilities::SendInfoToActor("ui_pda_hide");
         CurrentGameUI()->UIMainIngameWnd->SetFlashIconState_(CUIMainIngameWnd::efiPdaTask, false);
         if (m_pActiveDialog)
@@ -298,14 +300,13 @@ void CUIPdaWnd::Update()
         }
         m_clock->SetText(time.c_str());
     }
-    if (pUILogsWnd)
-        Device.seqParallel.push_back(fastdelegate::FastDelegate0<>(pUILogsWnd, &CUILogsWnd::PerformWork));
 }
 
 void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 {
-    //if (m_sActiveSection == section)
-    //    return;
+    const bool olr = strstr(Core.Params, "-olr") != nullptr;
+    if (olr && m_sActiveSection == "eptTasks" && section != "eptTasks")
+        InventoryUtilities::SendInfoToActor("ui_pda_jobs_hide");
 
     if (m_pActiveDialog)
     {
@@ -318,7 +319,7 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
     const std::tuple<shared_str, pcstr, CUIWindow*> availableWindowsList[] =
     {
         { "eptMap",         nullptr, pUIMapWnd },
-        { "eptTasks",       nullptr, pUISocTasks ? static_cast<CUIWindow*>(pUISocTasks) : pUITaskWnd },
+        { "eptTasks",       olr ? "ui_pda_jobs" : nullptr, pUISocTasks ? static_cast<CUIWindow*>(pUISocTasks) : pUITaskWnd },
         { "eptDiary",       "ui_pda_events", pUISocDiary },
         { "eptContacts",    "ui_pda_contacts", pUISocContacts },
         { "eptStalkersRanking", "ui_pda_ranking", pUISocRanking },
@@ -352,7 +353,10 @@ void CUIPdaWnd::SetActiveSubdialog(const shared_str& section)
 
     if (m_pActiveDialog)
     {
-        InventoryUtilities::SendInfoToActor(section.c_str()); // X-Ray extensions
+        // Stock OLR names UI events separately from tab IDs. The map
+        // emits ui_pda_map_local in CUIMapWnd::Show.
+        if (!olr || (!soc_infoportion && section != "eptMap"))
+            InventoryUtilities::SendInfoToActor(section.c_str());
         if (soc_infoportion)
             InventoryUtilities::SendInfoToActor(soc_infoportion); // SOC
 
