@@ -9,6 +9,7 @@
 #include "StdAfx.h"
 #include "saved_game_wrapper.h"
 #include "saved_spawn_packet.h"
+#include "Common/LevelStructure.hpp"
 #include "alife_time_manager.h"
 #include "alife_object_registry.h"
 #include "xrServer_Objects_ALife_Monsters.h"
@@ -112,6 +113,50 @@ bool valid_object_packets(SaveChunk chunk)
     return left == 0;
 }
 
+#ifdef XR_PLATFORM_ANDROID
+// Check the same dependency as CALifeSpawnRegistry::load before the current
+// simulator is torn down. The save payload alone cannot establish compatibility.
+bool compatible_saved_spawn(const u8* data, size_t size)
+{
+    SaveChunk spawn, header;
+    if (!find_save_chunk(data, size, SPAWN_CHUNK_DATA, spawn) ||
+        !find_save_chunk(spawn.data, spawn.size, 0, header) || header.size <= sizeof(xrGUID))
+        return false;
+
+    // valid_save_payload has already checked the terminating NUL and GUID layout.
+    const pcstr name = reinterpret_cast<pcstr>(header.data);
+    const size_t bytes = header.size - sizeof(xrGUID);
+    string_path path;
+    if (bytes + xr_strlen(FS.get_path("$game_spawn$")->m_Path) + sizeof(".spawn") > sizeof(path) ||
+        !FS.exist(path, "$game_spawn$", name, ".spawn"))
+    {
+        Msg("! [olr-save] Missing spawn for saved game: %s", name);
+        return false;
+    }
+
+    IReader* file = FS.r_open(path);
+    if (!file)
+        return false;
+    IReader* chunk = file->open_chunk(0);
+    bool compatible = false;
+    // CALifeSpawnHeader reads version, two GUIDs and two counts.
+    if (chunk && chunk->length() >= 3 * sizeof(u32) + 2 * sizeof(xrGUID))
+    {
+        const u32 version = chunk->r_u32();
+        xrGUID installed, saved;
+        chunk->r(&installed, sizeof(installed));
+        std::memcpy(&saved, header.data + bytes, sizeof(saved));
+        compatible = version >= XRAI_VERSION_ALLOWED && version <= XRAI_CURRENT_VERSION &&
+            (installed == saved || strstr(Core.Params, "-ignore_save_incompatibility"));
+    }
+    if (chunk)
+        chunk->close();
+    FS.r_close(file);
+    if (!compatible)
+        Msg("! [olr-save] Incompatible spawn header for saved game: %s", name);
+    return compatible;
+}
+#endif
 } // namespace
 
 bool CSavedGameWrapper::valid_save_payload(const u8* data, size_t size)
@@ -166,6 +211,10 @@ bool CSavedGameWrapper::decode_saved_game(IReader& stream, std::unique_ptr<u8[]>
         !valid_save_payload(decoded.get(), decoded_size))
         return false;
 
+#ifdef XR_PLATFORM_ANDROID
+    if (!compatible_saved_spawn(decoded.get(), decoded_size))
+        return false;
+#endif
     size = decoded_size;
     data = std::move(decoded);
     return true;
