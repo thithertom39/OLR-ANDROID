@@ -65,6 +65,14 @@ bool CUIOutfitImmunity::InitFromXml(CUIXml& xml_doc, pcstr base_str, pcstr immun
         strconcat(buf, base_str, ":", immunity);
         CUIXmlInit::InitText(xml_doc, buf, 0, m_value.TextItemControl());
 
+#ifdef XR_PLATFORM_ANDROID
+        // OLR supplies one row with a text inset, but no static_value.
+        // The value is a child: use row-local coordinates and a fixed right edge.
+        m_value.SetWndPos({ 0.f, 0.f });
+        m_value.SetWndSize({ GetWidth() - TextItemControl()->m_TextOffset.x, GetHeight() });
+        m_value.SetTextOffset(0.f, TextItemControl()->m_TextOffset.y);
+        m_value.SetTextAlignment(CGameFont::alRight);
+#else
         const auto font = GetFont();
         float text_len  = font->SizeOf_(GetText());
         float space_len = font->SizeOf_(" ");
@@ -74,6 +82,7 @@ bool CUIOutfitImmunity::InitFromXml(CUIXml& xml_doc, pcstr base_str, pcstr immun
         auto rect = GetWndRect();
         rect.x1 += TextItemControl()->m_TextOffset.x + text_len + space_len;
         m_value.SetWndRect(rect);
+#endif
 
         m_value.Show(true);
         default_magnitude = 100.0f;

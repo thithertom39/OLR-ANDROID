@@ -10,6 +10,9 @@
 
 #ifdef XR_PLATFORM_ANDROID
 #include <SDL_system.h>
+#include "xrEngine/AndroidDialogCursor.h"
+#include "ui/UIActorMenu.h"
+#include "ui/UIPdaWnd.h"
 // Must match COMMAND_TOUCH_DIALOG in OpenXRayActivity.
 static constexpr Uint32 AndroidTouchDialogCommand = 0x8001;
 #endif
@@ -214,7 +217,17 @@ void CDialogHolder::SetMainInputReceiver(CUIDialogWnd* ir, bool _find_remove)
 #ifdef XR_PLATFORM_ANDROID
     if (UseIndicators())
     {
-        const auto* dialog = TopInputReceiver();
+        auto* dialog = TopInputReceiver();
+        auto* ui = CurrentGameUI();
+        bool useCursor = false;
+        if (dialog && ui && this == ui && dialog->NeedCursor() && Core.Params && strstr(Core.Params, "-olr_dialog_cursor"))
+        {
+            useCursor = dialog == &ui->GetPdaMenu() ||
+                (dialog == &ui->GetActorMenu() && ui->GetActorMenu().GetMenuMode() == mmInventory);
+        }
+        if (useCursor && !AndroidDialogCursorActive())
+            GetUICursor().SetTouchPosition(0.5f, 0.5f);
+        SetAndroidDialogCursor(useCursor);
         SDL_AndroidSendMessage(AndroidTouchDialogCommand, dialog && dialog->NeedCursor());
     }
 #endif
@@ -280,6 +293,10 @@ void CDialogHolder::CleanInternals()
     while (!m_input_receivers.empty())
         m_input_receivers.pop_back();
 
+#ifdef XR_PLATFORM_ANDROID
+    if (UseIndicators())
+        SetAndroidDialogCursor(false);
+#endif
     m_dialogsToRender.clear();
     GetUICursor().Hide();
 }

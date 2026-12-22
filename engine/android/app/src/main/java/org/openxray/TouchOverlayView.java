@@ -478,7 +478,7 @@ public class TouchOverlayView extends View {
 
     private void addButtonFromConfig(TouchLayoutConfig.LayoutData layout, String id, String label, boolean isLeft) {
         TouchLayoutConfig.ButtonPos pos = layout.buttons.get(id);
-        if (pos == null) return;
+        if (pos == null || !pos.visible) return;
         float x = pos.relX * getWidth();
         float y = pos.relY * getHeight();
         float r = pos.relRadius * getHeight() * mButtonScale;
@@ -487,7 +487,7 @@ public class TouchOverlayView extends View {
 
     private void addButtonFromConfig(TouchLayoutConfig.LayoutData layout, String id, String label, int keyCode, int type) {
         TouchLayoutConfig.ButtonPos pos = layout.buttons.get(id);
-        if (pos == null) return;
+        if (pos == null || !pos.visible) return;
         float x = pos.relX * getWidth();
         float y = pos.relY * getHeight();
         float r = pos.relRadius * getHeight() * mButtonScale;

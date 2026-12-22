@@ -51,7 +51,7 @@ CController::CController()
     StateMan = xr_new<CStateManagerController>(this);
     time_control_hit_started = 0;
 
-    m_psy_hit = xr_new<CControllerPsyHit>();
+    m_psy_hit = xr_new<CControllerPsyHit>(*this);
 
     control().add(m_psy_hit, ControlCom::eComCustom1);
 

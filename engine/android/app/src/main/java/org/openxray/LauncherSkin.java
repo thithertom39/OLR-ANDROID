@@ -112,7 +112,7 @@ final class LauncherSkin {
         subtitle.setIncludeFontPadding(false);
         subtitle.setTextColor(0xFFD5CCBC);
 
-        int[] buttonIds = { R.id.btn_editor_reset, R.id.btn_editor_cancel, R.id.btn_editor_save };
+        int[] buttonIds = { R.id.btn_editor_visibility, R.id.btn_editor_reset, R.id.btn_editor_cancel, R.id.btn_editor_save };
         for (int id : buttonIds) {
             Button button = activity.findViewById(id);
             applyMenuButton(button, heading, compact,
@@ -122,7 +122,7 @@ final class LauncherSkin {
         // Keep the canvas coordinate system unchanged: only the overlay
         // reflows when a narrow screen cannot accommodate both columns.
         android.content.res.Configuration config = res.getConfiguration();
-        if (config.screenWidthDp > 0 && (config.screenWidthDp < 550 ||
+        if (config.screenWidthDp > 0 && (config.screenWidthDp < 660 ||
                 (config.fontScale > 1.25f && config.screenWidthDp < 720))) {
             toolbar.setOrientation(LinearLayout.VERTICAL);
             LinearLayout.LayoutParams cp = (LinearLayout.LayoutParams) copy.getLayoutParams();

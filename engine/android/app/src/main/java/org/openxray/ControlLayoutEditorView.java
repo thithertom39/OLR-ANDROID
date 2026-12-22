@@ -128,6 +128,7 @@ public class ControlLayoutEditorView extends View {
                 // 1. Check if hit buttons (reverse order so top-drawn buttons get priority)
                 for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {
                     TouchLayoutConfig.ButtonPos bp = entry.getValue();
+                    if (!bp.visible || "detector".equals(bp.id)) continue;
                     float bx = bp.relX * w;
                     float by = bp.relY * h;
                     float br = bp.relRadius * h;
@@ -208,7 +209,7 @@ public class ControlLayoutEditorView extends View {
         return true;
     }
 
-    private String getButtonLabel(String id) {
+    String getButtonLabel(String id) {
         if ("lmb_main".equals(id)) return "LMB (Fire)";
         if ("rmb_main".equals(id)) return "RMB (Aim)";
         if ("lmb_left".equals(id)) return "LMB (Claw)";
@@ -288,6 +289,7 @@ public class ControlLayoutEditorView extends View {
         for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {
             String id = entry.getKey();
             TouchLayoutConfig.ButtonPos bp = entry.getValue();
+            if (!bp.visible || "detector".equals(bp.id)) continue;
 
             float bx = bp.relX * w;
             float by = bp.relY * h;

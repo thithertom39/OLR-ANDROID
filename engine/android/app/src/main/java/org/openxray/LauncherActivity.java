@@ -413,6 +413,11 @@ public class LauncherActivity extends AppCompatActivity {
         mLabelTouchSmoothing = findViewById(R.id.label_touch_smoothing);
         mSeekTouchSmoothing = findViewById(R.id.seek_touch_smoothing);
 
+        android.widget.RadioGroup dialogInput = findViewById(R.id.dialog_input);
+        dialogInput.check(mPrefs.getBoolean("dialog_cursor", false)
+            ? R.id.dialog_cursor : R.id.dialog_direct);
+        dialogInput.setOnCheckedChangeListener((group, id) ->
+            mPrefs.edit().putBoolean("dialog_cursor", id == R.id.dialog_cursor).apply());
         mBtnEditTouchLayout = findViewById(R.id.btn_edit_touch_layout);
 
         if (mBtnEditTouchLayout != null) {
@@ -1111,6 +1116,8 @@ public class LauncherActivity extends AppCompatActivity {
         StringBuilder argsBuilder = new StringBuilder();
 
         argsBuilder.append("-soc -olr -nosplash ");
+        if (mPrefs.getBoolean("dialog_cursor", false))
+            argsBuilder.append("-olr_dialog_cursor ");
 
         // OpenGL (-rgl) is always enabled
         argsBuilder.append("-rgl ");

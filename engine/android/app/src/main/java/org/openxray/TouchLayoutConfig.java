@@ -18,6 +18,7 @@ public class TouchLayoutConfig {
         public float relX; // 0.0 to 1.0 (relative to screen width)
         public float relY; // 0.0 to 1.0 (relative to screen height)
         public float relRadius; // relative to screen height
+        public boolean visible = true; // Old layouts contain only x/y.
         public float customRadius = 0; // if > 0, overrides default radius
 
         public ButtonPos(String id, float relX, float relY, float relRadius) {
@@ -29,6 +30,7 @@ public class TouchLayoutConfig {
 
         public ButtonPos copy() {
             ButtonPos cp = new ButtonPos(id, relX, relY, relRadius);
+            cp.visible = visible;
             cp.customRadius = this.customRadius;
             return cp;
         }
@@ -131,6 +133,7 @@ public class TouchLayoutConfig {
                         JSONObject bObj = btns.getJSONObject(id);
                         ButtonPos bp = ld.buttons.get(id);
                         if (bp != null) {
+                            bp.visible = bObj.optBoolean("visible", true);
                             bp.relX = (float) bObj.getDouble("x");
                             bp.relY = (float) bObj.getDouble("y");
                         }
@@ -153,6 +156,7 @@ public class TouchLayoutConfig {
             JSONObject btns = new JSONObject();
             for (Map.Entry<String, ButtonPos> entry : layout.buttons.entrySet()) {
                 JSONObject bObj = new JSONObject();
+                bObj.put("visible", entry.getValue().visible);
                 bObj.put("x", (double) entry.getValue().relX);
                 bObj.put("y", (double) entry.getValue().relY);
                 btns.put(entry.getKey(), bObj);

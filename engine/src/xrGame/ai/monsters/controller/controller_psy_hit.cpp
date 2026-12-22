@@ -14,11 +14,6 @@
 #include "ActorCondition.h"
 #include "HUDManager.h"
 
-void CControllerPsyHit::load(LPCSTR section)
-{
-    m_min_tube_dist = pSettings->r_float(section, "tube_condition_min_distance");
-}
-
 void CControllerPsyHit::reinit()
 {
     inherited::reinit();
@@ -40,11 +35,7 @@ void CControllerPsyHit::reinit()
 
 bool CControllerPsyHit::tube_ready() const
 {
-    u32 tube_condition_min_delay = 5000;
-    if (CController* controller = smart_cast<CController*>(m_object))
-        tube_condition_min_delay = controller->m_tube_condition_min_delay;
-
-    return m_time_last_tube + tube_condition_min_delay < time();
+    return m_time_last_tube + m_controller.m_tube_condition_min_delay < time();
 }
 
 bool CControllerPsyHit::check_start_conditions()
@@ -64,7 +55,7 @@ bool CControllerPsyHit::check_start_conditions()
     if (!tube_ready())
         return false;
 
-    if (m_object->Position().distance_to(Actor()->Position()) < m_min_tube_dist)
+    if (m_object->Position().distance_to(Actor()->Position()) < m_controller.get_tube_min_distance())
         return false;
 
     return true;
@@ -204,7 +195,7 @@ bool CControllerPsyHit::check_conditions_final()
     if (!Actor()->g_Alive())
         return false;
 
-    if (m_object->Position().distance_to_xz(Actor()->Position()) < m_min_tube_dist - 2)
+    if (m_object->Position().distance_to_xz(Actor()->Position()) < m_controller.get_tube_min_distance() - 2)
         return false;
 
     return see_enemy();

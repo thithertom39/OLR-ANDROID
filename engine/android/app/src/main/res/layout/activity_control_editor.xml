@@ -60,6 +60,15 @@
             android:orientation="horizontal">
 
             <Button
+                android:id="@+id/btn_editor_visibility"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:text="BUTTONS"
+                android:textSize="12sp"
+                android:paddingHorizontal="12dp" />
+
+            <Button
                 android:id="@+id/btn_editor_reset"
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"

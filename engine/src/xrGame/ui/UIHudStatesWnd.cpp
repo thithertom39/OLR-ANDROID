@@ -133,6 +133,39 @@ void CUIHudStatesWnd::InitFromXml(CUIXml& xml, LPCSTR path)
 
     m_ui_health_bar = UIHelper::CreateProgressBar(xml, "progress_bar_health", healthBarParent);
     m_ui_stamina_bar = UIHelper::CreateProgressBar(xml, "progress_bar_stamina", this, false);
+#ifdef XR_PLATFORM_ANDROID
+    // OLR's maingame.xml omits stamina. Leave custom HUDs with a working
+    // motion-icon bar or an explicit stamina widget intact.
+    if (!m_ui_stamina_bar && m_static_health && m_ui_health_bar && Core.Params && strstr(Core.Params, "-olr"))
+    {
+        CUIXml motion;
+        motion.Load(CONFIG_PATH, UI_PATH, UI_PATH_DEFAULT, "motion_icon.xml");
+        pcstr texture = motion.Read("power_progress:progress:texture", 0, "");
+        if (motion.NavigateToNode("power_progress") && (!texture || !*texture))
+        {
+            auto* bar = xr_new<CUIProgressBar>();
+            bar->SetAutoDelete(true);
+            AttachChild(bar);
+            Fvector2 pos = m_static_health->GetWndPos();
+            pos.x += m_ui_health_bar->GetWndPos().x;
+            const Fvector2 size{ m_ui_health_bar->GetWidth(), motion.ReadAttribFlt("power_progress", 0, "height", 7.f) };
+            pos.y -= size.y + 2.f;
+            bar->SetRange(0.f, 100.f);
+            bar->SetWndPos(pos);
+            bar->SetWndSize(size);
+            for (auto* item : { &bar->m_UIProgressItem, &bar->m_UIBackgroundItem })
+            {
+                item->InitTexture("ui_hud_shk_armour");
+                item->SetWndSize(size);
+                item->SetStretchTexture(true);
+            }
+            bar->m_UIProgressItem.SetTextureColor(color_rgba(255, 205, 90, 255));
+            bar->m_UIBackgroundItem.SetTextureColor(color_rgba(40, 40, 40, 210));
+            bar->ShowBackground(true);
+            m_ui_stamina_bar = bar;
+        }
+    }
+#endif
     m_ui_armor_bar = UIHelper::CreateProgressBar(xml, "progress_bar_armor", armorBarParent, false);
 
     if (m_static_armor || m_ui_armor_bar)

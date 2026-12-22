@@ -382,6 +382,27 @@ static xr_string patch_olr_spawn_readers(std::string_view source, bool zones)
     return changed ? patched : xr_string{};
 }
 
+static xr_string patch_olr_wounded(std::string_view script)
+{
+    constexpr std::string_view method = "function Cwound_manager:get_key_from_distance(t, hp)";
+    constexpr std::string_view check = "if v.dist >= hp then";
+    const auto begin = script.find(method);
+    if (begin == std::string_view::npos)
+        return {};
+
+    const auto end = script.find("\nend", begin);
+    const auto pos = script.find(check, begin);
+    if (end == std::string_view::npos || pos >= end || script.find("for k,v in pairs(t) do", begin) >= pos)
+        return {};
+
+    // The engine stores normalized health as float. Lua promotes it before
+    // scaling by 100, so 0.1f becomes 10.000000149... and misses the inclusive
+    // 10% threshold. Allow only the relative rounding error of a float (2^-24).
+    xr_string patched(script.data(), script.size());
+    patched.replace(pos, check.size(), "if v.dist >= hp or hp - v.dist <= v.dist * 2^-24 then");
+    return patched;
+}
+
 static xr_string patch_olr_save_dialog(std::string_view script)
 {
     constexpr std::string_view method = "function save_dialog:SaveFile(fileName)";
@@ -453,6 +474,8 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
             patched = patch_olr_save_dialog(source);
         else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
             patched = patch_olr_load_menu(source);
+        else if (!xr_strcmp(caNameSpaceName, "xr_wounded"))
+            patched = patch_olr_wounded(source);
         else if (!xr_strcmp(caNameSpaceName, "se_zones") || !xr_strcmp(caNameSpaceName, "se_respawn"))
             patched = patch_olr_spawn_readers(source, !xr_strcmp(caNameSpaceName, "se_zones"));
         if (!patched.empty())
@@ -462,6 +485,8 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
             else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
                 Msg("* [olr-save] Refreshing reused load dialogs for %s", caScriptName);
+            else if (!xr_strcmp(caNameSpaceName, "xr_wounded"))
+                Msg("* [olr] Using float precision at inclusive wound thresholds");
             else
                 Msg("* [olr-spawn] Legacy optional fields enabled for %s", caNameSpaceName);
         }

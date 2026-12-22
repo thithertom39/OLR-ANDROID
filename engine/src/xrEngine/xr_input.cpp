@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "xr_input.h"
+#include "AndroidDialogCursor.h"
 #include "IInputReceiver.h"
 #include "GameFont.h"
 #include "XR_IOConsole.h"
@@ -172,6 +173,61 @@ void CInput::SetCurrentInputType(InputType type)
     SDL_FlushEvent(SDL_CONTROLLERSENSORUPDATE);
 }
 
+#ifdef XR_PLATFORM_ANDROID
+namespace
+{
+struct DialogCursor
+{
+    bool active = false;
+    bool restoreRelative = false;
+    Fvector2 pos{ 0.5f, 0.5f };
+    struct Gesture
+    {
+        IInputReceiver* receiver = nullptr;
+        SDL_TouchID device{};
+        SDL_FingerID finger{};
+        Uint32 downTime{};
+        Fvector2 last{};
+        bool moved = false;
+        bool dragging = false;
+        bool context = false;
+    } gesture;
+} dialogCursor;
+
+Fvector2 toContent(float x, float y)
+{
+    // The SDL surface can include letterboxing and differ from the render resolution.
+    const SDL_Rect viewport = Device.GetWindowPresentationRect();
+    return { (x - viewport.x) / float(std::max(1, viewport.w)),
+        (y - viewport.y) / float(std::max(1, viewport.h)) };
+}
+
+bool positionDialogCursor(IInputReceiver* ir, Fvector2 pos, bool motion)
+{
+    pos.x = std::clamp(pos.x, 0.f, 1.f);
+    pos.y = std::clamp(pos.y, 0.f, 1.f);
+    if (!ir || !ir->IR_OnTouchPosition(pos.x, pos.y, motion))
+        return false;
+    dialogCursor.pos = pos;
+    return true;
+}
+}
+
+bool AndroidDialogCursorActive() { return dialogCursor.active; }
+
+void SetAndroidDialogCursor(bool active)
+{
+    if (dialogCursor.active == active)
+        return;
+    const bool relative = active ? SDL_GetRelativeMouseMode() == SDL_TRUE : dialogCursor.restoreRelative;
+    dialogCursor = {};
+    dialogCursor.active = active;
+    dialogCursor.restoreRelative = active && relative;
+    if (relative)
+        SDL_SetRelativeMouseMode(active ? SDL_FALSE : SDL_TRUE);
+}
+#endif
+
 void CInput::MouseUpdate()
 {
     ZoneScoped;
@@ -202,6 +258,11 @@ void CInput::MouseUpdate()
         switch (event.type)
         {
         case SDL_MOUSEMOTION:
+#ifdef XR_PLATFORM_ANDROID
+            if (dialogCursor.active && positionDialogCursor(CurrentIR(),
+                toContent(event.motion.x, event.motion.y), true))
+                break;
+#endif
             mouseMoved = true;
             offs[0] += event.motion.xrel;
             offs[1] += event.motion.yrel;
@@ -213,6 +274,10 @@ void CInput::MouseUpdate()
         {
             if (event.button.button >= 1 && event.button.button <= COUNT_MOUSE_BUTTONS)
             {
+#ifdef XR_PLATFORM_ANDROID
+                if (dialogCursor.active)
+                    positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false);
+#endif
                 const auto idx = RemapIdx[event.button.button - 1];
                 mouseState[idx] = true;
                 if (auto* ir = CurrentIR())
@@ -224,6 +289,10 @@ void CInput::MouseUpdate()
         {
             if (event.button.button >= 1 && event.button.button <= COUNT_MOUSE_BUTTONS)
             {
+#ifdef XR_PLATFORM_ANDROID
+                if (dialogCursor.active)
+                    positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false);
+#endif
                 const auto idx = RemapIdx[event.button.button - 1];
                 mouseState[idx] = false;
                 if (auto* ir = CurrentIR())
@@ -263,6 +332,7 @@ void CInput::MouseUpdate()
 #ifdef XR_PLATFORM_ANDROID
 void CInput::ClearUiTouch()
 {
+    dialogCursor.gesture = {};
     uiFinger.reset();
     uiTouchReceiver = nullptr;
     uiTouchMoved = false;
@@ -276,20 +346,71 @@ void CInput::TouchUpdate()
     if (count <= 0)
         return;
 
-    const auto toContent = [](float x, float y) {
-        // A menu callback can resize the render buffers between events in this batch.
-        const SDL_Rect viewport = Device.GetWindowPresentationRect();
-        return Fvector2{
-            (x * Device.m_rcWindowClient.w - viewport.x) / float(std::max(1, viewport.w)),
-            (y * Device.m_rcWindowClient.h - viewport.y) / float(std::max(1, viewport.h))
-        };
+    const auto touchPosition = [](float x, float y) {
+        return toContent(x * Device.m_rcWindowClient.w, y * Device.m_rcWindowClient.h);
     };
     for (int i = 0; i < count; ++i)
     {
         const auto& touch = events[i].tfinger;
         const auto finger = std::pair{ touch.touchId, touch.fingerId };
         auto* ir = CurrentIR();
-        const auto position = toContent(touch.x, touch.y);
+        const auto position = touchPosition(touch.x, touch.y);
+        if (dialogCursor.active)
+        {
+            // Trackpad: slide to point, tap to click, hold then slide to drag.
+            auto& gesture = dialogCursor.gesture;
+            if (touch.type == SDL_FINGERDOWN && !gesture.receiver)
+            {
+                if (position.x < 0.f || position.x > 1.f || position.y < 0.f || position.y > 1.f ||
+                    !positionDialogCursor(ir, dialogCursor.pos, false))
+                    continue;
+                gesture = {ir, touch.touchId, touch.fingerId, touch.timestamp, position};
+                SetCurrentInputType(KeyboardMouse);
+            }
+            else if (ir && ir == gesture.receiver && gesture.device == touch.touchId)
+            {
+                if (touch.fingerId != gesture.finger)
+                {
+                    if (touch.type == SDL_FINGERDOWN && !gesture.context && !gesture.moved)
+                    {
+                        gesture.context = true;
+                        ir->IR_OnMousePress(MOUSE_2);
+                        if (CurrentIR() == ir && dialogCursor.active)
+                            ir->IR_OnMouseRelease(MOUSE_2);
+                    }
+                }
+                else if (touch.type == SDL_FINGERUP)
+                {
+                    const bool click = !gesture.moved && !gesture.context;
+                    const bool release = click || gesture.dragging;
+                    gesture = {};
+                    if (click)
+                        ir->IR_OnMousePress(MOUSE_1);
+                    if (release && CurrentIR() == ir && dialogCursor.active)
+                        ir->IR_OnMouseRelease(MOUSE_1);
+                }
+                else if (!gesture.context)
+                {
+                    const float dx = position.x - gesture.last.x;
+                    const float dy = position.y - gesture.last.y;
+                    if (!gesture.moved)
+                    {
+                        if (dx * dx / (0.004f * 0.004f) + dy * dy / (0.007f * 0.007f) <= 1.f)
+                            continue;
+                        gesture.moved = true;
+                        gesture.dragging = touch.timestamp - gesture.downTime >= 350;
+                        if (gesture.dragging)
+                            ir->IR_OnMousePress(MOUSE_1);
+                    }
+                    if (CurrentIR() == ir && dialogCursor.active)
+                    {
+                        gesture.last = position;
+                        positionDialogCursor(ir, {dialogCursor.pos.x + dx, dialogCursor.pos.y + dy}, true);
+                    }
+                }
+            }
+            continue;
+        }
         const float contentX = std::clamp(position.x, 0.f, 1.f);
         const float contentY = std::clamp(position.y, 0.f, 1.f);
         if (touch.type == SDL_FINGERDOWN)
@@ -297,7 +418,7 @@ void CInput::TouchUpdate()
             if (position.x < 0.f || position.x > 1.f || position.y < 0.f || position.y > 1.f)
                 continue;
 
-            const auto start = toContent(uiTouchStartX, uiTouchStartY);
+            const auto start = touchPosition(uiTouchStartX, uiTouchStartY);
             const float startX = std::clamp(start.x, 0.f, 1.f);
             const float startY = std::clamp(start.y, 0.f, 1.f);
             if (!uiFinger && ir && ir->IR_OnTouchPosition(contentX, contentY, false) && CurrentIR() == ir)

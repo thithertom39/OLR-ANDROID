@@ -2,6 +2,7 @@
 #include "ai/monsters/control_combase.h"
 #include "Include/xrRender/KinematicsAnimated.h"
 
+class CController;
 class CPsyHitEffectorCam;
 class CPsyHitEffectorPP;
 
@@ -24,7 +25,7 @@ class CControllerPsyHit : public CControl_ComCustom<>
         eNone
     } m_sound_state;
 
-    float m_min_tube_dist;
+    const CController& m_controller;
 
     // internal flag if weapon was hidden
     bool m_blocked;
@@ -32,7 +33,7 @@ class CControllerPsyHit : public CControl_ComCustom<>
     u32 m_time_last_tube;
 
 public:
-    virtual void load(LPCSTR section);
+    explicit CControllerPsyHit(const CController& controller) : m_controller(controller) {}
     virtual void reinit();
     virtual void update_frame();
     virtual bool check_start_conditions();

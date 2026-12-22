@@ -36,10 +36,11 @@ public class ControlLayoutEditorActivity extends AppCompatActivity {
         mBtnSave = findViewById(R.id.btn_editor_save);
         LauncherSkin.applyControlEditor(this);
 
+        findViewById(R.id.btn_editor_visibility).setOnClickListener(v -> showButtons());
         mBtnReset.setOnClickListener(v -> {
             new AlertDialog.Builder(this)
                 .setTitle("Reset to Defaults?")
-                .setMessage("All on-screen buttons and joystick will be restored to their original positions.")
+                .setMessage("All on-screen buttons and joystick will be restored to their original positions and visibility.")
                 .setPositiveButton("Reset", (dialog, which) -> {
                     mEditorView.resetToDefaults();
                     Toast.makeText(this, "Layout reset to defaults", Toast.LENGTH_SHORT).show();
@@ -63,6 +64,30 @@ public class ControlLayoutEditorActivity extends AppCompatActivity {
         if (hasFocus) {
             hideSystemUI();
         }
+    }
+
+    private void showButtons() {
+        TouchLayoutConfig.LayoutData layout = mEditorView.getLayoutData();
+        java.util.List<String> ids = new java.util.ArrayList<>(layout.buttons.keySet());
+        ids.remove("detector"); // No detector slot in OLR.
+        java.util.Collections.sort(ids);
+        String[] labels = new String[ids.size()];
+        boolean[] checked = new boolean[ids.size()];
+        for (int i = 0; i < ids.size(); i++) {
+            labels[i] = mEditorView.getButtonLabel(ids.get(i));
+            checked[i] = layout.buttons.get(ids.get(i)).visible;
+        }
+        new AlertDialog.Builder(this)
+            .setTitle("Visible buttons")
+            .setMultiChoiceItems(labels, checked, (dialog, index, visible) -> checked[index] = visible)
+            .setPositiveButton("Apply", (dialog, which) -> {
+                for (int i = 0; i < ids.size(); i++)
+                    layout.buttons.get(ids.get(i)).visible = checked[i];
+                mEditorView.invalidate();
+            })
+            .setNegativeButton("Cancel", null)
+            .setOnDismissListener(dialog -> hideSystemUI())
+            .show();
     }
 
     private void hideSystemUI() {

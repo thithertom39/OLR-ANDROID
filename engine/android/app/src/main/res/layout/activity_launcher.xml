@@ -93,6 +93,17 @@
                 <SeekBar android:id="@+id/seek_touch_scale" android:layout_width="match_parent" android:layout_height="28dp" android:max="150" android:progress="100" android:layout_marginBottom="12dp" android:paddingStart="8dp" android:paddingEnd="8dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp"/>
                 <TextView android:id="@+id/label_touch_smoothing" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Touch smoothing: 0%" android:textColor="#E5E2D8" android:textSize="12sp" android:fontFamily="@font/launcher_stalker_menu" android:includeFontPadding="false" android:gravity="center"/>
                 <SeekBar android:id="@+id/seek_touch_smoothing" android:layout_width="match_parent" android:layout_height="28dp" android:max="100" android:progress="0" android:layout_marginBottom="12dp" android:paddingStart="8dp" android:paddingEnd="8dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp"/>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="Инвентарь и КПК" android:textColor="#E5E2D8" android:gravity="center" android:textSize="13sp"/>
+                <RadioGroup android:id="@+id/dialog_input" android:layout_width="match_parent"
+                    android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center">
+                    <RadioButton android:id="@+id/dialog_direct" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:text="Прямое касание"
+                        android:textColor="#E5E2D8" android:buttonTint="#D0A861" android:textSize="13sp"/>
+                    <RadioButton android:id="@+id/dialog_cursor" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:layout_marginStart="12dp" android:text="Курсор"
+                        android:textColor="#E5E2D8" android:buttonTint="#D0A861" android:textSize="13sp"/>
+                </RadioGroup>
 <Button
     android:id="@+id/btn_edit_touch_layout"
     android:layout_width="240dp"

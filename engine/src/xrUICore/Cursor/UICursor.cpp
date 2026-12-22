@@ -5,6 +5,7 @@
 #include "Static/UIStatic.h"
 #include "Buttons/UIBtnHint.h"
 #include "xrEngine/xr_input.h"
+#include "xrEngine/AndroidDialogCursor.h"
 
 void CUICursor::InitInternal()
 {
@@ -90,11 +91,13 @@ void CUICursor::OnRender()
     }
 #endif
 
-#ifndef XR_PLATFORM_ANDROID
+#ifdef XR_PLATFORM_ANDROID
+    if (!AndroidDialogCursorActive())
+        return;
+#endif
     m_static->SetWndPos(vPos);
     m_static->Update();
     m_static->Draw();
-#endif // Keep hit-testing, hints and absolute touch input; hide only the sprite.
 }
 
 void CUICursor::SetUICursorPosition(Fvector2 pos)
