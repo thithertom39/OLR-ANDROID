@@ -48,28 +48,18 @@ bool CPhraseDialogManager::HaveAvailableDialog(const shared_str& dialog_id) cons
 void CPhraseDialogManager::InitDialog(CPhraseDialogManager* dialog_partner, DIALOG_SHARED_PTR& phrase_dialog)
 {
     phrase_dialog->Init(this, dialog_partner);
-    AddDialog(phrase_dialog);
-    dialog_partner->AddDialog(phrase_dialog);
-}
-
-void CPhraseDialogManager::AddDialog(DIALOG_SHARED_PTR& phrase_dialog)
-{
-    [[maybe_unused]] auto it = std::find(m_ActiveDialogs.begin(), m_ActiveDialogs.end(), phrase_dialog);
-    THROW(m_ActiveDialogs.end() == it);
-    m_ActiveDialogs.push_back(phrase_dialog);
 }
 
 void CPhraseDialogManager::ReceivePhrase(DIALOG_SHARED_PTR& phrase_dialog) {}
 void CPhraseDialogManager::SayPhrase(DIALOG_SHARED_PTR& phrase_dialog, const shared_str& phrase_id)
 {
-    auto it = std::find(m_ActiveDialogs.begin(), m_ActiveDialogs.end(), phrase_dialog);
-    THROW(m_ActiveDialogs.end() != it);
-
-    THROW(phrase_dialog->IsWeSpeaking(this));
-    bool coninue_talking = CPhraseDialog::SayPhrase(phrase_dialog, phrase_id);
-
-    if (!coninue_talking)
-        m_ActiveDialogs.erase(it);
+    // The UI owns the conversation. Hold a reference for the whole dispatch,
+    // including synchronous replies and Lua actions which may close the UI.
+    // A second owning list on each speaker retained unanswered dialogs forever.
+    DIALOG_SHARED_PTR active = phrase_dialog;
+    THROW(active && active->IsInited() && !active->IsFinished());
+    THROW(active->IsWeSpeaking(this));
+    CPhraseDialog::SayPhrase(active, phrase_id);
 }
 
 static bool dialog_priority(DIALOG_SHARED_PTR dialog1, DIALOG_SHARED_PTR dialog2)

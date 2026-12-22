@@ -229,8 +229,11 @@ void CPhraseDialog::load_shared(LPCSTR)
         LPCSTR func = pXML->Read(dialog_node, "init_func", 0, "");
 
         luabind::functor<void> lua_function;
-        [[maybe_unused]] bool functor_exists = GEnv.ScriptEngine->functor(func, lua_function);
-        THROW3(functor_exists, "Cannot find precondition", func);
+        if (!GEnv.ScriptEngine->functor(func, lua_function))
+        {
+            Msg("[error] Dialog '%s' has no initializer '%s'", m_DialogId.c_str(), func);
+            return;
+        }
         lua_function(this);
         return;
     }
@@ -313,6 +316,13 @@ void CPhraseDialog::AddPhrase(
 
 bool CPhraseDialog::Precondition(const CGameObject* pSpeaker1, const CGameObject* pSpeaker2)
 {
+    // Missing XML or a failed Lua initializer leaves a graph without an
+    // entry point. Never publish it to the UI, which starts every topic at 0.
+    if (!data()->m_PhraseGraph.vertex("0"))
+    {
+        Msg("[error] Dialog '%s' has no starting phrase", m_DialogId.c_str());
+        return false;
+    }
     return data()->m_ScriptDialogHelper.Precondition(pSpeaker1, pSpeaker2, m_DialogId.c_str(), "", "");
 }
 

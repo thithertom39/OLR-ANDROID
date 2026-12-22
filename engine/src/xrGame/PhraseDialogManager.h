@@ -9,7 +9,6 @@ public:
     virtual ~CPhraseDialogManager(void);
 
     virtual void InitDialog(CPhraseDialogManager* dialog_partner, DIALOG_SHARED_PTR& phrase_dialog);
-    virtual void AddDialog(DIALOG_SHARED_PTR& phrase_dialog);
 
     //получение фразы, виртуальная функция,
     //должна быть переопределена для сталкеров и актера
@@ -33,8 +32,6 @@ protected:
     //во время UpdateAvailableDialogs
     DIALOG_ID_VECTOR m_CheckedDialogs;
 
-    //список активных диалогов
-    DIALOG_VECTOR m_ActiveDialogs;
     //список доступных диалогов
     DIALOG_VECTOR m_AvailableDialogs;
 };
