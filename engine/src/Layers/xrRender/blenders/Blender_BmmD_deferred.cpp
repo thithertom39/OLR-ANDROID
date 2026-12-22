@@ -136,6 +136,35 @@ void	CBlender_BmmD::Compile	(CBlender_Compile& C)
 	// ***only pixel shaders differ***
 	string256				mask;
 	strconcat				(sizeof(mask),mask,C.L_textures[0].c_str(),"_mask");
+    // OLR uses a single diffuse detail from textures.ltx on these terrains.
+    // A missing four-channel mask is not a valid set of blend weights.
+#if defined(XR_PLATFORM_ANDROID)
+    if (C.iElement == SE_R2_NORMAL_HQ && C.L_textures.size() >= 2 && C.bDetail_Diffuse &&
+        C.detail_texture && C.detail_scaler &&
+        (strncmp(mask, "terrain\\", 8) == 0 || strncmp(mask, "terrain/", 8) == 0))
+    {
+        const auto exists = [](pcstr name)
+        {
+            string_path path;
+            for (pcstr folder : { "$level$", "$game_saves$", "$game_textures$" })
+                if (FS.exist(path, folder, name, ".ktx") || FS.exist(path, folder, name, ".dds"))
+                    return true;
+            return false;
+        };
+        if (!exists(mask) && exists(C.detail_texture))
+        {
+            Msg("* [olr] Terrain %s uses diffuse detail %s", C.L_textures[0].c_str(), C.detail_texture);
+            C.r_Pass("deffer_base_flat_d", "olr_terrain_detail", FALSE);
+            C.r_Sampler("s_base", C.L_textures[0]);
+            C.r_Sampler("s_lmap", C.L_textures[1]);
+            C.r_Sampler("s_detail", C.detail_texture);
+            C.r_Stencil(TRUE, D3DCMP_ALWAYS, 0xff, 0x7f, D3DSTENCILOP_KEEP, D3DSTENCILOP_REPLACE, D3DSTENCILOP_KEEP);
+            C.r_StencilRef(0x01);
+            C.r_End();
+            return;
+        }
+    }
+#endif
 	switch(C.iElement)
 	{
 	case SE_R2_NORMAL_HQ: 		// deffer

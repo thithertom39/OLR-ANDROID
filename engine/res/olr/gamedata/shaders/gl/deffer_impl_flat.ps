@@ -2,7 +2,9 @@
 float4 tbase( float2 tc ) { return tex2D( s_base, tc ); }
 float4 tbase( float4 tc ) { return tex2D( s_base, tc.xy ); }
 
+#ifndef OLR_SINGLE_DETAIL
 #define	USE_4_DETAIL
+#endif
 
 #if defined(USE_TDETAIL) && defined(USE_4_DETAIL)
 #	define	USE_4_BUMP
@@ -45,6 +47,7 @@ f_deffer 	_main	( p_flat I 		)
 
  # else
 	D.rgb	= 2.0*D.rgb*tex2D	(s_detail, I.tcdbump).rgb;
+	float3 N = I.N.xyz;
  # endif
 # else
 	float3	N 	= I.N.xyz	;
