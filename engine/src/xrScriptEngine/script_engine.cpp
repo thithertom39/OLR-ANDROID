@@ -32,6 +32,9 @@
 
 #include <stdarg.h>
 #include <string_view>
+#ifdef XR_PLATFORM_ANDROID
+#include "olr_inventory_box.hpp"
+#endif
 
 Flags32 g_LuaDebug;
 int g_LuaDumpDepth = 0;
@@ -573,7 +576,11 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
     xr_string patched;
     if (caNameSpaceName && strstr(Core.Params, "-olr"))
     {
-        if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
+        const bool inventoryBox = !xr_strcmp(caNameSpaceName, "m_net_utils") ||
+            !xr_strcmp(caNameSpaceName, "amk") || !xr_strcmp(caNameSpaceName, "xrs_utils");
+        if (inventoryBox)
+            patched = patch_olr_inventory_box(source, caNameSpaceName);
+        else if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
             patched = patch_olr_save_dialog(source);
         else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
             patched = patch_olr_load_menu(source);
@@ -590,7 +597,9 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
         if (!patched.empty())
         {
             source = std::string_view(patched.data(), patched.size());
-            if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
+            if (inventoryBox)
+                Msg("* [olr] Preserving inventory box state in %s", caNameSpaceName);
+            else if (!xr_strcmp(caNameSpaceName, "ui_save_dialog"))
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
             else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
                 Msg("* [olr-save] Refreshing reused load dialogs for %s", caScriptName);
