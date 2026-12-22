@@ -14,4 +14,3 @@ for (const file of fs.readdirSync(dir).sort()) {
     console.log('check(' + JSON.stringify(file) + ',[' + sep + '[\n' + src + ']' + sep + '])');
 }
 console.log('print("checked",count,"errors",errors)');
-

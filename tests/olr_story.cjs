@@ -121,4 +121,3 @@ const result = {cordon: testCordon(),dialogs: dialogs.size, phrases, reachable, 
     uses, references: Object.fromEntries(callbacks)};
 console.log(JSON.stringify(result, null, 2));
 if (holes.some(e => e.live)) process.exitCode = 1;
-
