@@ -382,6 +382,109 @@ static xr_string patch_olr_spawn_readers(std::string_view source, bool zones)
     return changed ? patched : xr_string{};
 }
 
+// The stock Bar dialogs refer to two functions in the wrong namespace,
+// and to four missing quest PDA callbacks. Keep any mod-provided handlers.
+static xr_string patch_olr_dialog_callbacks(std::string_view script, bool bar)
+{
+    if (script.find(bar ? "function give_darklab_documents(" : "function give_1_done()") == std::string_view::npos)
+        return {};
+    xr_string patched(script.data(), script.size());
+    if (!bar)
+    {
+        patched.append(R"lua(
+reputation_up_500 = reputation_up_500 or function(...) return nick.reputation_up_500(...) end
+reputation_up_5000 = reputation_up_5000 or function(...) return nick.reputation_up_5000(...) end
+)lua");
+    }
+    else
+    {
+        patched.append(R"lua(
+local function hand_over_pda(first, second, section)
+    local actor = db.actor
+    if actor and first and second and actor:object(section) then
+        local npc = first:id() == actor:id() and second or first
+        dialogs.relocate_item_section(npc, section, "out")
+    end
+end
+have_lucky_pda = have_lucky_pda or function() return bar_rostok_tasks.has_lucky_pda() end
+have_bar_tiran_pda = have_bar_tiran_pda or function() return bar_rostok_tasks.has_tiran_pda() end
+give_lucky_pda = give_lucky_pda or function(a, b) hand_over_pda(a, b, "bar_lucky_pda") end
+give_bar_tiran_pda = give_bar_tiran_pda or function(a, b) hand_over_pda(a, b, "bar_tiran_pda") end
+)lua");
+    }
+    return patched;
+}
+
+static xr_string patch_olr_monster_update(std::string_view script)
+{
+    // OLR copied two stalker animation-queue operations into a monster update.
+    // The controller uses monster movement and play_cycle for its melee attack.
+    constexpr std::string_view branch = "if self.object:clsid() == clsid.controller_s then";
+    const auto begin = script.find(branch);
+    if (begin == std::string_view::npos)
+        return {};
+
+    auto end = script.find("\nfunction ", begin);
+    if (end == std::string_view::npos)
+        return {};
+    xr_string patched(script.data(), script.size());
+    // Drop only the known, unsupported calls. Decline variants with extra
+    // statements inside either block. Process the later block first.
+    const auto removeBlock = [&](std::initializer_list<std::string_view> lines)
+    {
+        const auto start = script.find(*lines.begin(), begin);
+        if (start >= end)
+            return false;
+        auto pos = start;
+        for (auto line : lines)
+        {
+            pos = script.find_first_not_of(" \t\r\n", pos);
+            if (pos >= end || script.substr(pos, line.size()) != line)
+                return false;
+            pos += line.size();
+        }
+        if (script.find_first_not_of(" \t\r", pos) != script.find('\n', pos))
+            return false;
+        patched.erase(start, pos - start);
+        end = start;
+        return true;
+    };
+    if (!removeBlock({ "if self.object:animation_count() < 1 then", "local i = math.random(0,5)",
+            "self.object:add_animation(\"stand_walk_fwd_\"..i, true)", "end" }) ||
+        !removeBlock({ "if self.object:animation_count() > 0 then", "self.object:clear_animations()", "end" }))
+        return {};
+    return patched;
+}
+
+static xr_string patch_olr_self_medic(std::string_view script)
+{
+    constexpr std::string_view init = "function action_self_medic:initialize()";
+    constexpr std::string_view execute = "function action_self_medic:execute()";
+    constexpr std::string_view eat = "npc:eat(self.eat_obj)";
+    const auto begin = script.find(init);
+    if (begin == std::string_view::npos)
+        return {};
+    const auto action = script.find(execute, begin);
+    if (action == std::string_view::npos)
+        return {};
+    const auto end = script.find("\nfunction ", action + execute.size());
+    const auto timer = script.find("if self.end_time and self.end_time<time_global() then", action);
+    const auto consume = script.find(eat, action);
+    if (timer >= consume || consume >= end || script.find("self.eat_obj = npc:object(self.medsec)", timer) >= consume ||
+        script.find("self.allow_empty=true", consume) >= end)
+        return {};
+
+    // The same planner action can run again. Each execution should consume
+    // at most one item, even during the two-second animation tail.
+    xr_string patched(script.data(), script.size());
+    patched.replace(consume, eat.size(), "if self.eat_obj then npc:eat(self.eat_obj) end");
+    patched.insert(timer + 3, "not self.allow_empty and ");
+    patched.insert(begin + init.size(),
+        "\n\tself.initialized, self.allow_empty = false, false"
+        "\n\tself.end_time, self.end_time_total, self.medsec, self.eat_obj = nil, nil, nil, nil");
+    return patched;
+}
+
 static xr_string patch_olr_wounded(std::string_view script)
 {
     constexpr std::string_view method = "function Cwound_manager:get_key_from_distance(t, hp)";
@@ -474,6 +577,12 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
             patched = patch_olr_save_dialog(source);
         else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
             patched = patch_olr_load_menu(source);
+        else if (!xr_strcmp(caNameSpaceName, "esc") || !xr_strcmp(caNameSpaceName, "bar_dialogs"))
+            patched = patch_olr_dialog_callbacks(source, !xr_strcmp(caNameSpaceName, "bar_dialogs"));
+        else if (!xr_strcmp(caNameSpaceName, "bind_monster"))
+            patched = patch_olr_monster_update(source);
+        else if (!xr_strcmp(caNameSpaceName, "xrs_medic"))
+            patched = patch_olr_self_medic(source);
         else if (!xr_strcmp(caNameSpaceName, "xr_wounded"))
             patched = patch_olr_wounded(source);
         else if (!xr_strcmp(caNameSpaceName, "se_zones") || !xr_strcmp(caNameSpaceName, "se_respawn"))
@@ -485,6 +594,9 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
                 Msg("* [olr-save] Using the deferred named-save bridge for %s", caScriptName);
             else if (!xr_strcmp(caNameSpaceName, "ui_main_menu"))
                 Msg("* [olr-save] Refreshing reused load dialogs for %s", caScriptName);
+            else if (!xr_strcmp(caNameSpaceName, "esc") || !xr_strcmp(caNameSpaceName, "bar_dialogs") ||
+                     !xr_strcmp(caNameSpaceName, "bind_monster") || !xr_strcmp(caNameSpaceName, "xrs_medic"))
+                Msg("* [olr] Applying NPC compatibility fix for %s", caNameSpaceName);
             else if (!xr_strcmp(caNameSpaceName, "xr_wounded"))
                 Msg("* [olr] Using float precision at inclusive wound thresholds");
             else
