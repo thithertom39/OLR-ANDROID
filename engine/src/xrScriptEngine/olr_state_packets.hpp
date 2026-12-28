@@ -65,3 +65,65 @@ static xr_string patch_olr_state_packets(std::string_view source, std::string_vi
     patch("anomaly", "t.last_spawn_time_present = stpk:r_u8()", "stpk:w_u8(t.last_spawn_time_present)");
     return result.size() != source.size() ? result : xr_string{};
 }
+
+// STATE_Write(Human) embeds TraderAbstract before MonsterAbstract. The two
+// access flags are an interior field here, not the tail of a standalone trader.
+static xr_string patch_olr_human_packets(std::string_view source, std::string_view module)
+{
+    const bool net = module == "m_net_utils";
+    if ((!net && module != "amk" && module != "xrs_utils" && module != "esc") ||
+        source.find("olr_can_take") != source.npos)
+        return {};
+
+    xr_string result(source.data(), source.size());
+    const auto newline = source.find("\r\n") == source.npos ? "\n" : "\r\n";
+    const auto paired = [&](const xr_string& read, const xr_string& write,
+                            const xr_string& readFix, const xr_string& writeFix)
+    {
+        const auto r = result.find(read), w = result.find(write);
+        if (r == result.npos || w == result.npos ||
+            result.find(read, r + 1) != result.npos || result.find(write, w + 1) != result.npos)
+            return;
+        if (r < w)
+        {
+            result.replace(w, write.size(), writeFix);
+            result.replace(r, read.size(), readFix);
+        }
+        else
+        {
+            result.replace(r, read.size(), readFix);
+            result.replace(w, write.size(), writeFix);
+        }
+    };
+    const xr_string pk = net ? "spk" : "stpk";
+    const xr_string args = net ? "(ret,spk)" : "(ret,stpk,updpk)";
+    const xr_string indent = xr_string(newline) + (net ? "\t" : "  ");
+    const auto reader = result.find(net ? "ret.charname    = spk:r_stringZ()" : "ret.charname=stpk:r_stringZ()");
+    const auto writer = result.find(pk + ":w_stringZ(ret.charname)");
+    if (reader == result.npos || writer == result.npos ||
+        result.find_first_not_of(" \r\n\t", result.find('\n', reader)) != result.find("return ret", reader) ||
+        result.find_first_not_of(" \r\n\t", result.find('\n', writer)) != result.find("end", writer))
+        return {};
+
+    auto human = [&](const xr_string& monster)
+    {
+        const auto r = "parse_trader_packet" + args + indent;
+        const auto w = "fill_trader_packet" + args + indent;
+        paired(r + "parse_" + monster, w + "fill_" + monster,
+            r + "ret.olr_can_take=" + pk + ":r_u8() ret.olr_closed=" + pk + ":r_u8()" + indent + "parse_" + monster,
+            w + pk + ":w_u8(ret.olr_can_take) " + pk + ":w_u8(ret.olr_closed)" + indent + "fill_" + monster);
+    };
+    human("monster_packet" + args);
+    if (net)
+    {
+        human("monster_full_packet(ret,spk,upk)");
+        // HumanStalker already consumes/writes the single start dialog.
+        const xr_string parse = "parse_human_stalker_full_packet(ret,spk,upk)";
+        const xr_string fill = "fill_human_stalker_full_packet(ret,spk,upk)";
+        if (result.find("ret.updstart_dialog = upk:r_stringZ()") != result.npos &&
+            result.find("upk:w_stringZ(ret.updstart_dialog)") != result.npos)
+            paired(parse + indent + "ret.hellodlg = upk:r_stringZ()", fill + indent + "upk:w_stringZ(ret.hellodlg)",
+                parse + indent + "ret.hellodlg = ret.updstart_dialog", fill);
+    }
+    return result.size() == source.size() ? xr_string{} : result;
+}

@@ -614,9 +614,16 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
     strconcat(sizeof(l_caLuaFileName), l_caLuaFileName, "@", caScriptName);
     std::string_view source(static_cast<LPCSTR>(l_tpFileReader->pointer()), l_tpFileReader->length());
 #ifdef XR_PLATFORM_ANDROID
+    xr_string humanPackets;
     xr_string patched;
     if (caNameSpaceName && strstr(Core.Params, "-olr"))
     {
+        humanPackets = patch_olr_human_packets(source, caNameSpaceName);
+        if (!humanPackets.empty())
+        {
+            source = std::string_view(humanPackets.data(), humanPackets.size());
+            Msg("* [olr] Matched native stalker packets in %s", caNameSpaceName);
+        }
         const bool stateEditor = !xr_strcmp(caNameSpaceName, "m_net_utils") ||
             !xr_strcmp(caNameSpaceName, "amk") || !xr_strcmp(caNameSpaceName, "xrs_utils");
         if (stateEditor)
