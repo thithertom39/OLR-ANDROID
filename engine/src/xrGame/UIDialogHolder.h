@@ -41,6 +41,9 @@ class CDialogHolder : public pureFrame, public CUIDebuggable
     u32 m_become_visible_time{};
     bool m_b_in_update;
     bool m_is_foremost{};
+#ifdef XR_PLATFORM_ANDROID
+    void SyncAndroidCursor();
+#endif
 
     void StartMenu(CUIDialogWnd* pDialog, bool bDoHideIndicators);
     void StopMenu(CUIDialogWnd* pDialog);
@@ -82,7 +85,7 @@ public:
     virtual bool IR_UIOnControllerRelease(int dik, const ControllerAxisState& state);
     virtual bool IR_UIOnControllerHold(int dik, const ControllerAxisState& state);
 
-    void MarkForemost(bool foremost) { m_is_foremost = foremost; }
+    void MarkForemost(bool foremost);
 
     pcstr GetDebugType() override { return "CDialogHolder"; }
     bool FillDebugTree(const CUIDebugState& debugState) override;

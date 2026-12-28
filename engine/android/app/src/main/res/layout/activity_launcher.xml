@@ -94,7 +94,7 @@
                 <TextView android:id="@+id/label_touch_smoothing" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Touch smoothing: 0%" android:textColor="#E5E2D8" android:textSize="12sp" android:fontFamily="@font/launcher_stalker_menu" android:includeFontPadding="false" android:gravity="center"/>
                 <SeekBar android:id="@+id/seek_touch_smoothing" android:layout_width="match_parent" android:layout_height="28dp" android:max="100" android:progress="0" android:layout_marginBottom="12dp" android:paddingStart="8dp" android:paddingEnd="8dp" android:layout_marginStart="8dp" android:layout_marginEnd="8dp"/>
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
-                    android:text="Инвентарь и КПК" android:textColor="#E5E2D8" android:gravity="center" android:textSize="13sp"/>
+                    android:text="Управление во всех меню" android:textColor="#E5E2D8" android:gravity="center" android:textSize="13sp"/>
                 <RadioGroup android:id="@+id/dialog_input" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center">
                     <RadioButton android:id="@+id/dialog_direct" android:layout_width="wrap_content"

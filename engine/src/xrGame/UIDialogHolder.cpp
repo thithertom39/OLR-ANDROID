@@ -11,8 +11,7 @@
 #ifdef XR_PLATFORM_ANDROID
 #include <SDL_system.h>
 #include "xrEngine/AndroidDialogCursor.h"
-#include "ui/UIActorMenu.h"
-#include "ui/UIPdaWnd.h"
+#include "xrEngine/xr_input.h"
 // Must match COMMAND_TOUCH_DIALOG in OpenXRayActivity.
 static constexpr Uint32 AndroidTouchDialogCommand = 0x8001;
 #endif
@@ -40,6 +39,9 @@ CDialogHolder::CDialogHolder()
 
 CDialogHolder::~CDialogHolder()
 {
+#ifdef XR_PLATFORM_ANDROID
+    SetAndroidDialogCursor(this, nullptr);
+#endif
     UnregisterDebuggable();
 }
 
@@ -216,20 +218,8 @@ void CDialogHolder::SetMainInputReceiver(CUIDialogWnd* ir, bool _find_remove)
     }
 #ifdef XR_PLATFORM_ANDROID
     if (UseIndicators())
-    {
-        auto* dialog = TopInputReceiver();
-        auto* ui = CurrentGameUI();
-        bool useCursor = false;
-        if (dialog && ui && this == ui && dialog->NeedCursor() && Core.Params && strstr(Core.Params, "-olr_dialog_cursor"))
-        {
-            useCursor = dialog == &ui->GetPdaMenu() ||
-                (dialog == &ui->GetActorMenu() && ui->GetActorMenu().GetMenuMode() == mmInventory);
-        }
-        if (useCursor && !AndroidDialogCursorActive())
-            GetUICursor().SetTouchPosition(0.5f, 0.5f);
-        SetAndroidDialogCursor(useCursor);
-        SDL_AndroidSendMessage(AndroidTouchDialogCommand, dialog && dialog->NeedCursor());
-    }
+        SDL_AndroidSendMessage(AndroidTouchDialogCommand, TopInputReceiver() && TopInputReceiver()->NeedCursor());
+    SyncAndroidCursor();
 #endif
 };
 
@@ -295,14 +285,52 @@ void CDialogHolder::CleanInternals()
 
 #ifdef XR_PLATFORM_ANDROID
     if (UseIndicators())
-        SetAndroidDialogCursor(false);
+        SDL_AndroidSendMessage(AndroidTouchDialogCommand, 0);
+    SetAndroidDialogCursor(this, nullptr);
 #endif
     m_dialogsToRender.clear();
+#ifdef XR_PLATFORM_ANDROID
+    if (!m_is_foremost && AndroidDialogCursorActive())
+        return;
+#endif
     GetUICursor().Hide();
 }
 
+void CDialogHolder::MarkForemost(bool foremost)
+{
+    m_is_foremost = foremost;
+#ifdef XR_PLATFORM_ANDROID
+    if (foremost)
+        SyncAndroidCursor();
+    else
+        SetAndroidDialogCursor(this, nullptr);
+#endif
+}
+
+#ifdef XR_PLATFORM_ANDROID
+void CDialogHolder::SyncAndroidCursor()
+{
+    // The level may have captured input before CUIGameCustom was created.
+    const bool activeLevel = UseIndicators() && g_pGameLevel && pInput && pInput->CurrentIR() == &Level();
+    auto* dialog = (m_is_foremost || activeLevel) ? TopInputReceiver() : nullptr;
+    static const bool enabled = Core.Params && strstr(Core.Params, "-olr_dialog_cursor");
+    if (!enabled || !dialog || !dialog->NeedCursor())
+    {
+        SetAndroidDialogCursor(this, nullptr);
+        return;
+    }
+    if (!AndroidDialogCursorActive())
+        GetUICursor().SetTouchPosition(0.5f, 0.5f);
+    SetAndroidDialogCursor(this, dialog);
+    GetUICursor().Show();
+}
+#endif
+
 void CDialogHolder::UpdateCursorVisibility()
 {
+#ifdef XR_PLATFORM_ANDROID
+    SyncAndroidCursor();
+#endif
     if (m_is_foremost && !GEnv.isDedicatedServer)
     {
         auto& cursor = GetUICursor();
@@ -375,6 +403,10 @@ bool CDialogHolder::IR_UIOnKeyboardPress(int dik)
         }
     }
 
+#ifdef XR_PLATFORM_ANDROID
+    if (AndroidDialogCursorActive() && dik > MOUSE_INVALID && dik < MOUSE_MAX)
+        return true;
+#endif
     if (!TIR->StopAnyMove() && g_pGameLevel)
     {
         IGameObject* O = Level().CurrentEntity();
@@ -417,6 +449,10 @@ bool CDialogHolder::IR_UIOnKeyboardRelease(int dik)
     if (TIR->OnKeyboardAction(dik, WINDOW_KEY_RELEASED))
         return true;
 
+#ifdef XR_PLATFORM_ANDROID
+    if (AndroidDialogCursorActive() && dik > MOUSE_INVALID && dik < MOUSE_MAX)
+        return true;
+#endif
     if (!TIR->StopAnyMove() && g_pGameLevel)
     {
         IGameObject* O = Level().CurrentEntity();
@@ -453,6 +489,10 @@ bool CDialogHolder::IR_UIOnKeyboardHold(int dik)
     if (TIR->OnKeyboardAction(dik, WINDOW_KEY_HOLD))
         return true;
 
+#ifdef XR_PLATFORM_ANDROID
+    if (AndroidDialogCursorActive() && dik > MOUSE_INVALID && dik < MOUSE_MAX)
+        return true;
+#endif
     if (!TIR->StopAnyMove() && g_pGameLevel)
     {
         IGameObject* O = Level().CurrentEntity();

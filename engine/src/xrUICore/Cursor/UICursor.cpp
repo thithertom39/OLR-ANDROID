@@ -103,6 +103,13 @@ void CUICursor::OnRender()
 void CUICursor::SetUICursorPosition(Fvector2 pos)
 {
     vPos = pos;
+#ifdef XR_PLATFORM_ANDROID
+    if (AndroidDialogCursorActive())
+    {
+        SyncAndroidCursorPosition(vPos.x / UI_BASE_WIDTH, vPos.y / UI_BASE_HEIGHT);
+        return;
+    }
+#endif
     const auto scale = GetCorrection();
     Ivector2 p;
     p.x = iFloor(vPos.x / scale.x);
@@ -134,7 +141,11 @@ void CUICursor::UpdateCursorPosition(Fvector2 pos)
 {
     vPrevPos = vPos;
     const auto scale = GetCorrection();
-    if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor)
+    if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor
+#ifdef XR_PLATFORM_ANDROID
+        || AndroidDialogCursorActive()
+#endif
+    )
     {
         constexpr float sens = 1.0f;
         vPos.x += pos.x * sens * scale.x;
@@ -149,6 +160,10 @@ void CUICursor::UpdateCursorPosition(Fvector2 pos)
     }
     clamp(vPos.x, 0.f, UI_BASE_WIDTH);
     clamp(vPos.y, 0.f, UI_BASE_HEIGHT);
+#ifdef XR_PLATFORM_ANDROID
+    if (AndroidDialogCursorActive())
+        SyncAndroidCursorPosition(vPos.x / UI_BASE_WIDTH, vPos.y / UI_BASE_HEIGHT);
+#endif
 }
 
 void CUICursor::WarpToWindow(const CUIWindow* wnd, bool center /*= false*/)

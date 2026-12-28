@@ -180,6 +180,11 @@ struct DialogCursor
 {
     bool active = false;
     bool restoreRelative = false;
+    bool restoreCursor = false;
+    const void* holder = nullptr;
+    const void* dialog = nullptr;
+    unsigned generation = 0;
+    unsigned buttons[5]{};
     Fvector2 pos{ 0.5f, 0.5f };
     struct Gesture
     {
@@ -191,6 +196,9 @@ struct DialogCursor
         bool moved = false;
         bool dragging = false;
         bool context = false;
+        SDL_FingerID second{};
+        float scrollY{};
+        bool scrolled = false;
     } gesture;
 } dialogCursor;
 
@@ -206,25 +214,49 @@ bool positionDialogCursor(IInputReceiver* ir, Fvector2 pos, bool motion)
 {
     pos.x = std::clamp(pos.x, 0.f, 1.f);
     pos.y = std::clamp(pos.y, 0.f, 1.f);
+    dialogCursor.pos = pos;
     if (!ir || !ir->IR_OnTouchPosition(pos.x, pos.y, motion))
         return false;
-    dialogCursor.pos = pos;
     return true;
 }
 }
 
 bool AndroidDialogCursorActive() { return dialogCursor.active; }
 
-void SetAndroidDialogCursor(bool active)
+void SyncAndroidCursorPosition(float x, float y)
 {
-    if (dialogCursor.active == active)
+    dialogCursor.pos = {std::clamp(x, 0.f, 1.f), std::clamp(y, 0.f, 1.f)};
+}
+
+void SetAndroidDialogCursor(const void* holder, const void* dialog)
+{
+    auto& state = dialogCursor;
+    if ((!dialog && state.holder != holder) || (state.holder == holder && state.dialog == dialog))
         return;
-    const bool relative = active ? SDL_GetRelativeMouseMode() == SDL_TRUE : dialogCursor.restoreRelative;
-    dialogCursor = {};
-    dialogCursor.active = active;
-    dialogCursor.restoreRelative = active && relative;
-    if (relative)
-        SDL_SetRelativeMouseMode(active ? SDL_FALSE : SDL_TRUE);
+    // A new modal can share the same IInputReceiver. Never finish the old
+    // gesture in it, even when the parent opens again in the same frame.
+    ++state.generation;
+    state.holder = dialog ? holder : nullptr;
+    state.dialog = dialog;
+    state.gesture = {};
+    if (state.active == bool(dialog))
+        return;
+    state.active = dialog != nullptr;
+    if (state.active)
+    {
+        state.pos = {0.5f, 0.5f};
+        state.restoreRelative = SDL_GetRelativeMouseMode() == SDL_TRUE;
+        state.restoreCursor = SDL_ShowCursor(SDL_QUERY) == SDL_ENABLE;
+        if (state.restoreRelative)
+            SDL_SetRelativeMouseMode(SDL_FALSE);
+        SDL_ShowCursor(SDL_DISABLE);
+    }
+    else
+    {
+        if (state.restoreRelative)
+            SDL_SetRelativeMouseMode(SDL_TRUE);
+        SDL_ShowCursor(state.restoreCursor ? SDL_ENABLE : SDL_DISABLE);
+    }
 }
 #endif
 
@@ -240,6 +272,10 @@ void CInput::MouseUpdate()
     static_assert(std::size(IdxToKey) == COUNT_MOUSE_BUTTONS);
 
     bool mouseMoved = false;
+#ifdef XR_PLATFORM_ANDROID
+    const auto generation = dialogCursor.generation;
+    static_assert(std::size(dialogCursor.buttons) == COUNT_MOUSE_BUTTONS);
+#endif
     int offs[2]{};
     float scroll[2]{};
     const auto mousePrev = mouseState;
@@ -259,9 +295,12 @@ void CInput::MouseUpdate()
         {
         case SDL_MOUSEMOTION:
 #ifdef XR_PLATFORM_ANDROID
-            if (dialogCursor.active && positionDialogCursor(CurrentIR(),
-                toContent(event.motion.x, event.motion.y), true))
+            if (dialogCursor.active)
+            {
+                if (event.motion.which != SDL_TOUCH_MOUSEID)
+                    positionDialogCursor(CurrentIR(), toContent(event.motion.x, event.motion.y), true);
                 break;
+            }
 #endif
             mouseMoved = true;
             offs[0] += event.motion.xrel;
@@ -274,11 +313,13 @@ void CInput::MouseUpdate()
         {
             if (event.button.button >= 1 && event.button.button <= COUNT_MOUSE_BUTTONS)
             {
-#ifdef XR_PLATFORM_ANDROID
-                if (dialogCursor.active)
-                    positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false);
-#endif
                 const auto idx = RemapIdx[event.button.button - 1];
+#ifdef XR_PLATFORM_ANDROID
+                if (dialogCursor.active && (event.button.which == SDL_TOUCH_MOUSEID ||
+                    !positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false)))
+                    break;
+                dialogCursor.buttons[idx] = dialogCursor.generation;
+#endif
                 mouseState[idx] = true;
                 if (auto* ir = CurrentIR())
                     ir->IR_OnMousePress(IdxToKey[idx]);
@@ -289,18 +330,32 @@ void CInput::MouseUpdate()
         {
             if (event.button.button >= 1 && event.button.button <= COUNT_MOUSE_BUTTONS)
             {
-#ifdef XR_PLATFORM_ANDROID
-                if (dialogCursor.active)
-                    positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false);
-#endif
                 const auto idx = RemapIdx[event.button.button - 1];
+#ifdef XR_PLATFORM_ANDROID
+                if (dialogCursor.active && event.button.which == SDL_TOUCH_MOUSEID)
+                    break;
+                const bool paired = mouseState[idx] && dialogCursor.buttons[idx] == dialogCursor.generation;
                 mouseState[idx] = false;
+                if (!paired || (dialogCursor.active &&
+                    !positionDialogCursor(CurrentIR(), toContent(event.button.x, event.button.y), false)))
+                    break;
+#else
+                mouseState[idx] = false;
+#endif
                 if (auto* ir = CurrentIR())
                     ir->IR_OnMouseRelease(IdxToKey[idx]);
             }
             break;
         }
         case SDL_MOUSEWHEEL:
+#ifdef XR_PLATFORM_ANDROID
+            if (dialogCursor.active)
+            {
+                if (auto* ir = CurrentIR(); ir && ir->IR_OnTouchPosition(dialogCursor.pos.x, dialogCursor.pos.y, false))
+                    ir->IR_OnMouseWheel(event.wheel.preciseX, event.wheel.preciseY);
+                break;
+            }
+#endif
             mouseMoved = true;
             scroll[0] += event.wheel.preciseX;
             scroll[1] += event.wheel.preciseY;
@@ -314,10 +369,18 @@ void CInput::MouseUpdate()
     {
         for (int i = 0; i < MOUSE_COUNT; ++i)
         {
+#ifdef XR_PLATFORM_ANDROID
+            if (dialogCursor.buttons[i] != dialogCursor.generation)
+                continue;
+#endif
             if (mouseState[i] && mousePrev[i])
                 ir->IR_OnMouseHold(IdxToKey[i]);
         }
 
+#ifdef XR_PLATFORM_ANDROID
+        if (generation != dialogCursor.generation)
+            return;
+#endif
         if (mouseMoved)
         {
             if (offs[0] || offs[1])
@@ -343,6 +406,19 @@ void CInput::TouchUpdate()
 {
     SDL_Event events[MAX_MOUSE_EVENTS];
     const auto count = SDL_PeepEvents(events, MAX_MOUSE_EVENTS, SDL_GETEVENT, SDL_FINGERDOWN, SDL_FINGERMOTION);
+    auto& gesture = dialogCursor.gesture;
+    // A stationary finger must produce a real down before the first drag delta.
+    if (count <= 0 && dialogCursor.active && gesture.receiver && gesture.receiver == CurrentIR() &&
+        (!gesture.moved || gesture.dragging) && !gesture.context && SDL_GetTicks() - gesture.downTime >= 350)
+    {
+        if (gesture.dragging)
+            gesture.receiver->IR_OnMouseHold(MOUSE_1);
+        else
+        {
+            gesture.dragging = true;
+            gesture.receiver->IR_OnMousePress(MOUSE_1);
+        }
+    }
     if (count <= 0)
         return;
 
@@ -355,14 +431,17 @@ void CInput::TouchUpdate()
         const auto finger = std::pair{ touch.touchId, touch.fingerId };
         auto* ir = CurrentIR();
         const auto position = touchPosition(touch.x, touch.y);
+        if (touch.touchId == SDL_MOUSE_TOUCHID && dialogCursor.active)
+            continue;
         if (dialogCursor.active)
         {
-            // Trackpad: slide to point, tap to click, hold then slide to drag.
-            auto& gesture = dialogCursor.gesture;
+            // Trackpad. A second finger scrolls or, on a tap, sends one right click.
+            const auto generation = dialogCursor.generation;
+            const auto current = [&] { return generation == dialogCursor.generation && CurrentIR() == ir; };
             if (touch.type == SDL_FINGERDOWN && !gesture.receiver)
             {
                 if (position.x < 0.f || position.x > 1.f || position.y < 0.f || position.y > 1.f ||
-                    !positionDialogCursor(ir, dialogCursor.pos, false))
+                    !positionDialogCursor(ir, dialogCursor.pos, false) || !current())
                     continue;
                 gesture = {ir, touch.touchId, touch.fingerId, touch.timestamp, position};
                 SetCurrentInputType(KeyboardMouse);
@@ -371,23 +450,44 @@ void CInput::TouchUpdate()
             {
                 if (touch.fingerId != gesture.finger)
                 {
-                    if (touch.type == SDL_FINGERDOWN && !gesture.context && !gesture.moved)
+                    if (touch.type == SDL_FINGERDOWN && !gesture.context && !gesture.dragging)
                     {
                         gesture.context = true;
-                        ir->IR_OnMousePress(MOUSE_2);
-                        if (CurrentIR() == ir && dialogCursor.active)
-                            ir->IR_OnMouseRelease(MOUSE_2);
+                        gesture.second = touch.fingerId;
+                        gesture.scrollY = position.y;
+                    }
+                    else if (gesture.context && gesture.second == touch.fingerId)
+                    {
+                        if (touch.type == SDL_FINGERUP)
+                        {
+                            const bool click = !gesture.scrolled;
+                            gesture = {};
+                            if (click)
+                            {
+                                ir->IR_OnMousePress(MOUSE_2);
+                                if (current())
+                                    ir->IR_OnMouseRelease(MOUSE_2);
+                            }
+                        }
+                        else if (touch.type == SDL_FINGERMOTION && std::abs(position.y - gesture.scrollY) >= 0.035f)
+                        {
+                            const float delta = position.y - gesture.scrollY;
+                            gesture.scrolled = true;
+                            gesture.scrollY = position.y;
+                            ir->IR_OnMouseWheel(0.f, delta > 0.f ? 1.f : -1.f);
+                        }
                     }
                 }
                 else if (touch.type == SDL_FINGERUP)
                 {
-                    const bool click = !gesture.moved && !gesture.context;
+                    const bool click = !gesture.moved && !gesture.context && !gesture.dragging;
                     const bool release = click || gesture.dragging;
+                    const bool right = gesture.context && !gesture.scrolled;
                     gesture = {};
-                    if (click)
-                        ir->IR_OnMousePress(MOUSE_1);
-                    if (release && CurrentIR() == ir && dialogCursor.active)
-                        ir->IR_OnMouseRelease(MOUSE_1);
+                    if (click || right)
+                        ir->IR_OnMousePress(right ? MOUSE_2 : MOUSE_1);
+                    if ((release || right) && current())
+                        ir->IR_OnMouseRelease(right ? MOUSE_2 : MOUSE_1);
                 }
                 else if (!gesture.context)
                 {
@@ -398,11 +498,13 @@ void CInput::TouchUpdate()
                         if (dx * dx / (0.004f * 0.004f) + dy * dy / (0.007f * 0.007f) <= 1.f)
                             continue;
                         gesture.moved = true;
-                        gesture.dragging = touch.timestamp - gesture.downTime >= 350;
-                        if (gesture.dragging)
+                        if (!gesture.dragging && touch.timestamp - gesture.downTime >= 350)
+                        {
+                            gesture.dragging = true;
                             ir->IR_OnMousePress(MOUSE_1);
+                        }
                     }
-                    if (CurrentIR() == ir && dialogCursor.active)
+                    if (current())
                     {
                         gesture.last = position;
                         positionDialogCursor(ir, {dialogCursor.pos.x + dx, dialogCursor.pos.y + dy}, true);
@@ -820,10 +922,14 @@ bool CInput::iGetAsyncKeyState(const int key)
     if (key > MOUSE_INVALID && key < MOUSE_MAX)
     {
 #ifdef XR_PLATFORM_ANDROID
-        if (key == MOUSE_1 && uiFinger && !uiTouchContextClick)
+        if (key == MOUSE_1 && (dialogCursor.gesture.dragging || (uiFinger && !uiTouchContextClick)))
             return true;
 #endif
         const int idx = key - (MOUSE_INVALID + 1);
+#ifdef XR_PLATFORM_ANDROID
+        if (dialogCursor.buttons[idx] != dialogCursor.generation)
+            return false;
+#endif
         return mouseState[idx];
     }
 
@@ -901,7 +1007,14 @@ void CInput::GrabInput(const bool grab)
 
     // Grab the mouse
     if (exclusiveInput)
-        SDL_SetRelativeMouseMode(grab ? SDL_TRUE : SDL_FALSE);
+    {
+#ifdef XR_PLATFORM_ANDROID
+        if (dialogCursor.active)
+            dialogCursor.restoreRelative = grab;
+        else
+#endif
+            SDL_SetRelativeMouseMode(grab ? SDL_TRUE : SDL_FALSE);
+    }
 
     // We're done here.
     inputGrabbed = grab;
@@ -914,6 +1027,13 @@ bool CInput::InputIsGrabbed() const
 
 void CInput::ShowCursor(const bool show)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (dialogCursor.active)
+    {
+        dialogCursor.restoreCursor = show;
+        return;
+    }
+#endif
     SDL_ShowCursor(show ? SDL_TRUE : SDL_FALSE);
 }
 
