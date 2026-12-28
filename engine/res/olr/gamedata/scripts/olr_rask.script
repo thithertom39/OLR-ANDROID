@@ -235,13 +235,6 @@ local sprint_states = {
 	[4609] = true
 }
 
-local hud_grenade_states = {
-	[2] = true,
-	[3] = true,
-	[6] = true,
-	[7] = true
-}
-
 local ini = system_ini()
 
 local sprint_state = false
@@ -254,7 +247,6 @@ local reload_key = -1
 
 local lai = -1
 
-local sobj = nil
 local data = {}
 
 -- Native CHudItem::eIdle and CWeapon::eReload.
@@ -335,7 +327,7 @@ local function play_anim_idle(obj, data)
 				obj:play_hud_animation("idle_cocks", true)
                                                 end       
                                                 end     
-	elseif hud_grenade_states[data.addon_flags] ~= true then
+	elseif not data.has_launcher then
 	            if section ~= "wpn_pm" and section ~= "wpn_pb" and section ~= "wpn_colt1911" and section ~= "wpn_desert_eagle" and section ~= "wpn_fort" and section ~= "wpn_gsh18" and section ~= "wpn_hpsa" and section ~= "wpn_sig220" and section ~= "wpn_usp" and section ~= "wpn_walther" and section ~= "wpn_beretta" and section ~= "hunters_toz" and section ~= "wpn_bm16" then
 		obj:play_hud_animation("idle", true)
                         end
@@ -358,13 +350,13 @@ local function play_anim_idle(obj, data)
 				obj:play_hud_animation("idle_cocks", true)
                                                 end       
                                                 end        
-	elseif data.updgrenade_mode == 1 then
+	elseif data.grenade_mode then
 		obj:play_hud_animation("idle_g", true) 
 	else
 		obj:play_hud_animation("idle_w_gl", true)
 	end
             else
-            if data.updgrenade_mode == 1 then
+            if data.grenade_mode then
                                                 obj:play_hud_animation("idle_g", true)
                                                 else
                                                 obj:play_hud_animation("idle", true)
@@ -512,7 +504,7 @@ end
 				obj:play_hud_animation("idle_cocks_aim", true)
                                                 end       
                                                 end     
-	elseif hud_grenade_states[data.addon_flags] ~= true then
+	elseif not data.has_launcher then
 	            if section ~= "wpn_pm" and section ~= "wpn_pb" and section ~= "wpn_colt1911" and section ~= "wpn_desert_eagle" and section ~= "wpn_fort" and section ~= "wpn_gsh18" and section ~= "wpn_hpsa" and section ~= "wpn_sig220" and section ~= "wpn_usp" and section ~= "wpn_walther" and section ~= "wpn_beretta" and section ~= "hunters_toz" and section ~= "wpn_bm16" then
 		obj:play_hud_animation("idle_aim", true)
                         end
@@ -535,13 +527,13 @@ end
 				obj:play_hud_animation("idle_cocks_aim", true)
                                                 end       
                                                 end        
-	elseif data.updgrenade_mode == 1 then
+	elseif data.grenade_mode then
 		obj:play_hud_animation("idle_g_aim", true)
 	else
 		obj:play_hud_animation("idle_w_gl_aim", true)
 	end
             else
-            if data.updgrenade_mode == 1 then
+            if data.grenade_mode then
                                                 obj:play_hud_animation("idle_g_aim", true)
                                                 else
                                                 obj:play_hud_animation("idle_aim", true)
@@ -558,8 +550,12 @@ local active_item = db.actor:active_item()
 		if active_item:id() ~= lai then
 			lai = active_item:id()
 			sprint_state = false
-			sobj = alife():object(lai)
 		end
+
+		-- The active HUD item can be a knife, bolt or grenade. Only query
+		-- the two animation properties, never deserialize it as a WGL rifle.
+		data.has_launcher = active_item:is_weapon() and active_item:weapon_is_grenadelauncher()
+		data.grenade_mode = active_item:weapon_in_grenade_mode()
 		
 		if walk_shift_states[state] == true or is_accuracy == true then
 			if sprint_state == true and sprint_state_shift == false then
@@ -577,10 +573,6 @@ local active_item = db.actor:active_item()
 		elseif is_accuracy == false and sprint_state_accuracy == true then
 			sprint_state_accuracy = false
 			sprint_state = false
-		end
-		
-		if sobj ~= nil then
-			data = m_net_utils.get_weapon_w_gl_full_data(sobj)
 		end
 		
 		if active_item:clsid() == clsid.obj_bolt or
@@ -646,15 +638,15 @@ local active_item = db.actor:active_item()
 					play_anim_raskachka(active_item, state)
 				elseif data == nil then
 					play_anim_raskachka(active_item, state)
-				elseif hud_grenade_states[data.addon_flags] ~= true then
+				elseif not data.has_launcher then
 					play_anim_raskachka(active_item, state)
-				elseif data.updgrenade_mode == 1 then
+				elseif data.grenade_mode then
 					play_anim_raskachka(active_item, state, "_g")
 				else
 					play_anim_raskachka(active_item, state, "_w_gl")
 				end
                                                 else
-                                                if data.updgrenade_mode == 1 then
+                                                if data.grenade_mode then
                                                 play_anim_raskachka(active_item, state, "_g")
                                                 else
                                                 play_anim_raskachka(active_item, state)
