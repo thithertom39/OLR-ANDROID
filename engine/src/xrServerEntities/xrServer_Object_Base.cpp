@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/PacketTrace.h"
 #include "xrServer_Objects.h"
 #include "xrMessages.h"
 #include "game_base_space.h"
@@ -181,7 +182,8 @@ void CSE_Abstract::Spawn_Write(NET_Packet& tNetPacket, BOOL bLocal)
     tNetPacket.w_u16(script_server_object_version());
 
     // client object custom data serialization SAVE
-    u16 client_data_size = (u16)client_data.size(); //не может быть больше 256 байт
+    CHECK_OR_EXIT(client_data.size() <= sizeof(tNetPacket.B.data), "Spawn client data exceeds packet capacity");
+    const u16 client_data_size = static_cast<u16>(client_data.size());
     tNetPacket.w_u16(client_data_size);
     //	Msg							("SERVER:saving:save:%d bytes:%d:%s",client_data_size,ID,s_name_replace ? s_name_replace
     //:
@@ -204,6 +206,7 @@ void CSE_Abstract::Spawn_Write(NET_Packet& tNetPacket, BOOL bLocal)
     // write specific data
     u32 position = tNetPacket.w_tell();
     tNetPacket.w_u16(0);
+    PacketTrace::mark(tNetPacket, "spawn.STATE_Write", M_SPAWN, -1, ID, m_tClassID, name());
     STATE_Write(tNetPacket);
     u16 size = u16(tNetPacket.w_tell() - position);
     R_ASSERT3((m_tClassID == CLSID_SPECTATOR) || (size > sizeof(size)),
@@ -323,6 +326,9 @@ BOOL CSE_Abstract::Spawn_Read(NET_Packet& tNetPacket)
     bool b1 = (m_tClassID == CLSID_SPECTATOR);
     bool b2 = (size > sizeof(size)) || (tNetPacket.inistream != nullptr);
     R_ASSERT3((b1 || b2), "cannot read object, which is not successfully saved :(", name_replace());
+    auto* model = visual();
+    PacketTrace::mark(tNetPacket, "spawn.STATE_Read", M_SPAWN, -1, ID, m_tClassID, name(),
+        model ? model->get_visual() : nullptr, size);
     STATE_Read(tNetPacket, size);
     return TRUE;
 }

@@ -5,28 +5,47 @@
 #include "xrCommon/math_funcs.h"
 #include "xrCore/_compressed_normal.h"
 
-// ---NET_Packet
+#include "PacketReadScope.h"
+#include "PacketTrace.h"
+#include "PacketTrace.inl"
+
+// Preserve the original fatal policy. Only the failure path touches disk.
+#define PACKET_CHECK(packet, condition, request, reason) \
+    do { if (!(condition)) { \
+        PacketTrace::fault(packet, __func__, request, reason); \
+        CHECK_OR_EXIT(false, reason); \
+    } } while (false)
 
 namespace
 {
 u32 packet_string_bytes(const NET_Packet& packet)
 {
     const auto& buffer = packet.B;
-    CHECK_OR_EXIT(buffer.count <= sizeof(buffer.data) && packet.r_pos < buffer.count, "Invalid packet string offset");
+    PACKET_CHECK(packet, buffer.count <= sizeof(buffer.data) && packet.r_pos < buffer.count,
+        1, "Invalid packet string offset");
     const u8* start = buffer.data + packet.r_pos;
     const auto* end = static_cast<const u8*>(std::memchr(start, 0, buffer.count - packet.r_pos));
-    CHECK_OR_EXIT(end, "Unterminated packet string");
+    PACKET_CHECK(packet, end,
+        1, "Unterminated packet string");
     return static_cast<u32>(end - start) + 1;
 }
 }
 
+PacketReadScope::PacketReadScope(NET_Packet& parent, u32 size) : packet(parent), outerSize(parent.B.count)
+{
+    PACKET_CHECK(parent, size <= parent.r_elapsed(), size, "Packet subrecord exceeds written data");
+    parent.B.count = parent.r_pos + size;
+}
+
 void NET_Packet::construct(const void* data, unsigned size)
 {
-    CHECK_OR_EXIT(size <= sizeof(B.data) && (!size || data), "Invalid packet length");
+    PACKET_CHECK(*this, size <= sizeof(B.data) && (!size || data),
+        size, "Invalid packet length");
     if (size)
         CopyMemory(B.data, data, size);
     B.count = size;
     r_pos = 0;
+    PacketTrace::mark(*this, "construct");
 }
 
 // writing
@@ -34,8 +53,8 @@ void NET_Packet::construct(const void* data, unsigned size)
 void NET_Packet::w(const void* p, u32 count)
 {
     R_ASSERT(inistream == NULL || w_allow);
-    CHECK_OR_EXIT(B.count <= sizeof(B.data) && count <= sizeof(B.data) - B.count && (!count || p),
-        "Packet write exceeds capacity");
+    PACKET_CHECK(*this, B.count <= sizeof(B.data) && count <= sizeof(B.data) - B.count && (!count || p),
+        count, "Packet write exceeds capacity");
     if (count)
         CopyMemory(B.data + B.count, p, count);
     B.count += count;
@@ -109,8 +128,10 @@ void NET_Packet::w_chunk_open8(u32& position)
 
 void NET_Packet::w_chunk_close8(u32 position)
 {
-    u32 size = u32(w_tell() - position) - sizeof(u8);
-    VERIFY(size < 256);
+    PACKET_CHECK(*this, position <= B.count && B.count - position >= sizeof(u8),
+        position, "Invalid packet chunk header");
+    const u32 size = B.count - position - sizeof(u8);
+    PACKET_CHECK(*this, size < 256, size, "Packet chunk exceeds 8-bit length");
     u8 _size = (u8)size;
     w_seek(position, &_size, sizeof(_size));
     INI_ASSERT(w_chunk_close8)
@@ -125,8 +146,10 @@ void NET_Packet::w_chunk_open16(u32& position)
 
 void NET_Packet::w_chunk_close16(u32 position)
 {
-    u32 size = u32(w_tell() - position) - sizeof(u16);
-    VERIFY(size < 65536);
+    PACKET_CHECK(*this, position <= B.count && B.count - position >= sizeof(u16),
+        position, "Invalid packet chunk header");
+    const u32 size = B.count - position - sizeof(u16);
+    PACKET_CHECK(*this, size < 65536, size, "Packet chunk exceeds 16-bit length");
     u16 _size = (u16)size;
     w_seek(position, &_size, sizeof(_size));
     INI_ASSERT(w_chunk_close16)
@@ -147,24 +170,27 @@ u32 NET_Packet::r_begin(u16& type) // returns time of receiving
     else
         inistream->r_u16(type);
 
+    PacketTrace::mark(*this, "r_begin", type);
     return timeReceive;
 }
 
 void NET_Packet::w_seek(u32 pos, const void* p, u32 count)
 {
-    CHECK_OR_EXIT(B.count <= sizeof(B.data) && pos <= B.count && count <= B.count - pos && (!count || p),
-        "Packet patch exceeds written data");
+    PACKET_CHECK(*this, B.count <= sizeof(B.data) && pos <= B.count && count <= B.count - pos && (!count || p),
+        count, "Packet patch exceeds written data");
     if (count)
         CopyMemory(B.data + pos, p, count);
-    //. INI_ASSERT (w_seek)
+    PacketTrace::mark(*this, "w_seek", -1, -1, -1, 0, nullptr, nullptr, int(pos));
 }
 
 void NET_Packet::r_seek(u32 pos)
 {
     INI_ASSERT(r_seek)
     //AVO: changed changed condition to <= as all net packet script utils are using r_seek(0) to read the entire packet.
-    CHECK_OR_EXIT(B.count <= sizeof(B.data) && pos <= B.count, "Invalid packet read position");
+    PACKET_CHECK(*this, B.count <= sizeof(B.data) && pos <= B.count,
+        pos, "Invalid packet read position");
     r_pos = pos;
+    PacketTrace::mark(*this, "r_seek");
 }
 
 u32 NET_Packet::r_tell()
@@ -176,8 +202,8 @@ u32 NET_Packet::r_tell()
 void NET_Packet::r(void* p, u32 count)
 {
     R_ASSERT(inistream == NULL);
-    CHECK_OR_EXIT(B.count <= sizeof(B.data) && r_pos <= B.count && count <= B.count - r_pos && (!count || p),
-        "Packet read exceeds written data");
+    PACKET_CHECK(*this, B.count <= sizeof(B.data) && r_pos <= B.count && count <= B.count - r_pos && (!count || p),
+        count, "Packet read exceeds written data");
     if (count)
         CopyMemory(p, B.data + r_pos, count);
     r_pos += count;
@@ -192,14 +218,16 @@ bool NET_Packet::r_eof()
 u32 NET_Packet::r_elapsed()
 {
     INI_ASSERT(r_elapsed)
-    CHECK_OR_EXIT(B.count <= sizeof(B.data) && r_pos <= B.count, "Invalid packet size or cursor");
+    PACKET_CHECK(*this, B.count <= sizeof(B.data) && r_pos <= B.count,
+        0, "Invalid packet size or cursor");
     return B.count - r_pos;
 }
 
 void NET_Packet::r_advance(u32 size)
 {
     INI_ASSERT(r_advance)
-    CHECK_OR_EXIT(size <= r_elapsed(), "Advance beyond packet end");
+    PACKET_CHECK(*this, size <= r_elapsed(),
+        size, "Advance beyond packet end");
     r_pos += size;
 }
 
@@ -503,6 +531,7 @@ void NET_Packet::r_stringZ_s(pstr string, u32 const size)
     }
 
     const u32 bytes = packet_string_bytes(*this);
-    CHECK_OR_EXIT(string && bytes <= size, "Packet string exceeds destination");
+    PACKET_CHECK(*this, string && bytes <= size,
+        bytes, "Packet string exceeds destination");
     r(string, bytes);
 }

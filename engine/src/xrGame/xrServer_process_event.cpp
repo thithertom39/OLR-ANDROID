@@ -1,4 +1,5 @@
 #include "StdAfx.h"
+#include "xrCore/PacketTrace.h"
 #include "xrServer.h"
 #include "game_sv_single.h"
 #include "alife_simulator.h"
@@ -34,6 +35,7 @@ void xrServer::Process_event(NET_Packet& P, ClientID sender)
     if (receiver)
     {
         R_ASSERT(receiver->owner);
+        PacketTrace::mark(P, "server.OnEvent", M_EVENT, type, destination, receiver->m_tClassID, receiver->name());
         receiver->OnEvent(P, type, timestamp, sender);
     };
 

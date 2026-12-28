@@ -1,5 +1,6 @@
 #pragma once
 #include "xrMessages.h"
+#include "xrCore/PacketTrace.h"
 #include "xrCommon/xr_deque.h"
 
 extern BOOL g_bCheckTime;
@@ -9,15 +10,16 @@ class NET_Event
 {
 public:
     u16 ID;
-    u32 timestamp;
-    u16 type;
-    u16 destination;
+    u32 timestamp{};
+    u16 type{};
+    u16 destination{};
     xr_vector<u8> data;
 
 public:
     void import(NET_Packet& P)
     {
         data.clear();
+        timestamp = type = destination = 0;
         P.r_begin(ID); // VERIFY(M_EVENT==ID);
         switch (ID)
         {
@@ -65,10 +67,8 @@ public:
     }
     void implication(NET_Packet& P) const
     {
-        if (data.size())
-            CopyMemory(P.B.data, &*data.begin(), (u32)data.size());
-        P.B.count = (u32)data.size();
-        P.r_pos = 0;
+        P.construct(data.data(), static_cast<u32>(data.size()));
+        PacketTrace::mark(P, "dequeue", ID, ID == M_EVENT ? type : -1, ID == M_EVENT ? destination : -1);
     }
 };
 

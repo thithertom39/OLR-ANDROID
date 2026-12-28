@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrCore/PacketTrace.h"
 #include "xrServer_Objects_ALife_All.h"
 #include "Level.h"
 #include "game_cl_base.h"
@@ -23,7 +24,10 @@ void CLevel::cl_Process_Spawn(NET_Packet& P)
 
     E->Spawn_Read(P);
     if (E->s_flags.is(M_SPAWN_UPDATE))
+    {
+        PacketTrace::mark(P, "spawn.UPDATE_Read", M_SPAWN, -1, E->ID, E->m_tClassID, E->name());
         E->UPDATE_Read(P);
+    }
 
     if (!E->match_configuration())
     {

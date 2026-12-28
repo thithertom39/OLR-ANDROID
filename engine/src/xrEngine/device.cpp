@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include "xrCore/PacketTrace.h"
 #include "xrCore/AndroidCpuProfile.h"
 #include "AndroidPerformanceHint.h"
 #include "AndroidSceneCompare.h"
@@ -1418,6 +1419,13 @@ void CRenderDevice::ProcessFrame()
         (unsigned long long)ft_frame, (unsigned long long)(TimerGlobal.GetElapsed_ms() - frameStartTime));
     ft::set_phase(ft::PH_FRAME_END);
     ft::g_frame.store(ft_frame + 1, std::memory_order_relaxed);
+    if ((ft_frame + 1) % 300 == 0)
+    {
+        char line[96];
+        snprintf(line, sizeof(line), "[ft] frame %llu complete, Device.dwFrame=%u",
+            (unsigned long long)ft_frame, dwFrame);
+        ft::emit_to_file(line, ft::TraceWrite::TryFlush);
+    }
 #endif
 
     const u64 frameEndTime = TimerGlobal.GetElapsed_ms();
@@ -1630,6 +1638,7 @@ void CRenderDevice::FrameMove()
     ZoneScoped;
 
     dwFrame++;
+    PacketTrace::frame(dwFrame);
     Core.dwFrame = dwFrame;
     dwTimeContinual = TimerMM.GetElapsed_ms() - app_inactive_time;
 

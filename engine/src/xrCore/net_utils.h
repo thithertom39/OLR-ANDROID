@@ -93,11 +93,13 @@ public:
     IC void write_start()
     {
         B.count = 0;
+        r_pos = 0;
         INI_W(move_begin());
     }
     IC void w_begin(u16 type)
     {
         B.count = 0;
+        r_pos = 0;
         w_u16(type);
     }
 

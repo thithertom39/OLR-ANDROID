@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/PacketTrace.h"
 #include "xrServer_Objects_ALife.h"
 #include "xrServer_Objects_ALife_Monsters.h"
 #include "game_base_space.h"
@@ -385,6 +386,7 @@ bool CSE_ALifeObject::visible_for_map() const { return (!!m_flags.test(flVisible
 void CSE_ALifeObject::visible_for_map(bool value) { m_flags.set(flVisibleForMap, value ? TRUE : FALSE); }
 void CSE_ALifeObject::STATE_Write(NET_Packet& tNetPacket)
 {
+    PacketTrace::mark(tNetPacket, "ALife.STATE_Write", -1, -1, ID, m_tClassID, name());
     tNetPacket.w_u16(m_tGraphID);
     tNetPacket.w_float(m_fDistance);
     tNetPacket.w_u32(m_bDirectControl);
@@ -397,6 +399,7 @@ void CSE_ALifeObject::STATE_Write(NET_Packet& tNetPacket)
 
 void CSE_ALifeObject::STATE_Read(NET_Packet& tNetPacket, u16 size)
 {
+    PacketTrace::mark(tNetPacket, "ALife.STATE_Read", -1, -1, ID, m_tClassID, name());
     if (m_wVersion >= 1)
     {
         if (m_wVersion > 24)

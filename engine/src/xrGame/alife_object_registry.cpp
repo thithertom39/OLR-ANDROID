@@ -7,7 +7,9 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/PacketTrace.h"
 #include "alife_object_registry.h"
+#include "SavePacket.h"
 #include "ai_debug.h"
 #include "xrServerEntities/xrMessages.h"
 
@@ -96,8 +98,7 @@ CSE_ALifeDynamicObject* CALifeObjectRegistry::get_object(IReader& file_stream)
     NET_Packet tNetPacket;
     u16 u_id;
     // Spawn
-    tNetPacket.B.count = file_stream.r_u16();
-    file_stream.r(tNetPacket.B.data, tNetPacket.B.count);
+    readSavePacket(file_stream, tNetPacket);
     tNetPacket.r_begin(u_id);
     R_ASSERT2(M_SPAWN == u_id, "Invalid packet ID (!= M_SPAWN)");
 
@@ -117,10 +118,10 @@ CSE_ALifeDynamicObject* CALifeObjectRegistry::get_object(IReader& file_stream)
     tpALifeDynamicObject->Spawn_Read(tNetPacket);
 
     // Update
-    tNetPacket.B.count = file_stream.r_u16();
-    file_stream.r(tNetPacket.B.data, tNetPacket.B.count);
+    readSavePacket(file_stream, tNetPacket);
     tNetPacket.r_begin(u_id);
     R_ASSERT2(M_UPDATE == u_id, "Invalid packet ID (!= M_UPDATE)");
+    PacketTrace::mark(tNetPacket, "save.UPDATE_Read", u_id, -1, tpSE_Abstract->ID, tpSE_Abstract->m_tClassID, tpSE_Abstract->name());
     tpALifeDynamicObject->UPDATE_Read(tNetPacket);
 
     return (tpALifeDynamicObject);

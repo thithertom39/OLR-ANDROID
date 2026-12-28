@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrCore/PacketTrace.h"
 #include "xrCore/AndroidCpuProfile.h"
 #include "xrEngine/FDemoRecord.h"
 #include "xrEngine/FDemoPlay.h"
@@ -268,6 +269,7 @@ void CLevel::cl_Process_Event(u16 dest, u16 type, NET_Packet& P)
 #endif
         return;
     }
+    PacketTrace::mark(P, "client.OnEvent", M_EVENT, type, dest, GO->CLS_ID, GO->cNameSect().c_str(), GO->cNameVisual().c_str());
     if (type != GE_DESTROY_REJECT)
     {
         if (type == GE_DESTROY)

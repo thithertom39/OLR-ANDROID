@@ -9,6 +9,37 @@
 #include "pch_script.h"
 
 #include "base_client_classes_wrappers.h"
+#include "xrCore/PacketTrace.h"
+
+namespace
+{
+// Only borrow the calling coroutine during a synchronous native read.
+// Never query the global VM from another thread or call Lua error handlers.
+struct PacketLuaRead
+{
+#ifdef XR_PLATFORM_ANDROID
+    static void dump(void* state, FILE* file)
+    {
+        auto* L = static_cast<lua_State*>(state);
+        lua_Debug info{};
+        for (int i = 0; i < 24 && lua_getstack(L, i, &info); ++i)
+            if (lua_getinfo(L, "Sl", &info))
+                std::fprintf(file, "lua[%d] %s:%d\n", i, info.short_src, info.currentline);
+    }
+    explicit PacketLuaRead(lua_State* L) { PacketTrace::bindLua(L, dump); }
+    ~PacketLuaRead() { PacketTrace::bindLua(nullptr, nullptr); }
+#else
+    explicit PacketLuaRead(lua_State*) {}
+#endif
+};
+
+template <typename T, T (NET_Packet::*Read)()>
+T readScalar(NET_Packet* packet, lua_State* L)
+{
+    PacketLuaRead scope(L);
+    return (packet->*Read)();
+}
+}
 
 void CScriptNetPacket::script_register(lua_State* luaState)
 {
@@ -62,15 +93,17 @@ void CScriptNetPacket::script_register(lua_State* luaState)
             .def("r_tell", &NET_Packet::r_tell)
             // XXX: used as r_vec3(vec) -- remove pure_out_value?
             .def("r_vec3", (void (NET_Packet::*)(Fvector&))(&NET_Packet::r_vec3), pure_out_value<2>())
-            .def("r_bool", +[](NET_Packet* self)
+            .def("r_bool", +[](NET_Packet* self, lua_State* L)
             {
+                PacketLuaRead scope(L);
                 return (!!self->r_u8());
             })
-            .def("r_float", (float (NET_Packet::*)())(&NET_Packet::r_float))
-            .def("r_u64", (u64(NET_Packet::*)())(&NET_Packet::r_u64))
-            .def("r_s64", (s64(NET_Packet::*)())(&NET_Packet::r_s64))
-            .def("r_u32", +[](NET_Packet* self) -> lua_Number
+            .def("r_float", &readScalar<float, &NET_Packet::r_float>)
+            .def("r_u64", &readScalar<u64, &NET_Packet::r_u64>)
+            .def("r_s64", &readScalar<s64, &NET_Packet::r_s64>)
+            .def("r_u32", +[](NET_Packet* self, lua_State* L) -> lua_Number
             {
+                PacketLuaRead scope(L);
                 const u32 value = self->r_u32();
 
                 // SoC scripts use -1 as a u32 sentinel. In the original 32-bit
@@ -81,25 +114,27 @@ void CScriptNetPacket::script_register(lua_State* luaState)
 
                 return value;
             })
-            .def("r_s32", (s32(NET_Packet::*)())(&NET_Packet::r_s32))
-            .def("r_u16", (u16(NET_Packet::*)())(&NET_Packet::r_u16))
-            .def("r_s16", (s16(NET_Packet::*)())(&NET_Packet::r_s16))
-            .def("r_u8", (u8(NET_Packet::*)())(&NET_Packet::r_u8))
-            .def("r_s8", (s8(NET_Packet::*)())(&NET_Packet::r_s8))
+            .def("r_s32", &readScalar<s32, &NET_Packet::r_s32>)
+            .def("r_u16", &readScalar<u16, &NET_Packet::r_u16>)
+            .def("r_s16", &readScalar<s16, &NET_Packet::r_s16>)
+            .def("r_u8", &readScalar<u8, &NET_Packet::r_u8>)
+            .def("r_s8", &readScalar<s8, &NET_Packet::r_s8>)
             // XXX: should use pure_out_value here
             .def("r_angle16", &NET_Packet::r_angle16, out_value<2>())
             .def("r_angle8", &NET_Packet::r_angle8, out_value<2>())
             .def("r_dir", &NET_Packet::r_dir)
             .def("r_sdir", &NET_Packet::r_sdir)
-            .def("r_stringZ", +[](NET_Packet* self)
+            .def("r_stringZ", +[](NET_Packet* self, lua_State* L)
             {
+                PacketLuaRead scope(L);
                 shared_str temp;
                 self->r_stringZ(temp);
                 return (temp.c_str());
             })
             .def("r_matrix", &NET_Packet::r_matrix)
-            .def("r_clientID", +[](NET_Packet* self)
+            .def("r_clientID", +[](NET_Packet* self, lua_State* L)
             {
+                PacketLuaRead scope(L);
                 ClientID clientID;
                 self->r_clientID(clientID);
                 return clientID;

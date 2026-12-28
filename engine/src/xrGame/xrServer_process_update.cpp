@@ -1,4 +1,6 @@
 #include "StdAfx.h"
+#include "xrCore/PacketTrace.h"
+#include "xrCore/PacketReadScope.h"
 #include "xrServer.h"
 #include "xrServer_Objects.h"
 
@@ -31,6 +33,8 @@ void xrServer::Process_update(NET_Packet& P, ClientID sender)
         {
             // Msg				("sv_import: %d '%s'",E->ID,E->name_replace());
             E->net_Ready = TRUE;
+            PacketTrace::mark(P, "server.UPDATE_Read", -1, -1, ID, E->m_tClassID, E->name(), nullptr, size);
+            PacketReadScope record(P, size);
             E->UPDATE_Read(P);
 
             if (g_Dump_Update_Read)
@@ -76,6 +80,8 @@ void xrServer::Process_save(NET_Packet& P, ClientID sender)
         if (E)
         {
             E->net_Ready = TRUE;
+            PacketTrace::mark(P, "server.load", -1, -1, ID, E->m_tClassID, E->name(), nullptr, size);
+            PacketReadScope record(P, size);
             E->load(P);
         }
         else

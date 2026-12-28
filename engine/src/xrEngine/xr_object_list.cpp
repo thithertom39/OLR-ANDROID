@@ -1,4 +1,6 @@
 #include "stdafx.h"
+#include "xrCore/PacketTrace.h"
+#include "xrCore/PacketReadScope.h"
 #include "IGame_Level.h"
 #include "IGame_Persistent.h"
 
@@ -434,6 +436,8 @@ void CObjectList::net_Import(NET_Packet* Packet)
         {
             u32 rsize = Packet->r_tell();
 
+            PacketTrace::mark(*Packet, "net_Import", -1, -1, ID, 0, P->cNameSect().c_str(), P->cNameVisual().c_str(), size);
+            PacketReadScope record(*Packet, size);
             P->net_Import(*Packet);
 
             if (g_Dump_Import_Obj)
