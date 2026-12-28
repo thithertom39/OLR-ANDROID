@@ -152,7 +152,7 @@ public class ControlLayoutEditorView extends View {
                 float jy = mLayout.joyRelY * h;
                 float jr = mLayout.joyRelRadius * h;
                 float jDist = (float) Math.hypot(x - jx, y - jy);
-                if (jDist <= jr * 1.25f) {
+                if (mLayout.joystickVisible && jDist <= jr * 1.25f) {
                     mDraggingJoy = true;
                     mTouchOffsetX = x - jx;
                     mTouchOffsetY = y - jy;
@@ -276,14 +276,16 @@ public class ControlLayoutEditorView extends View {
         canvas.drawLine(w * 0.75f, 0, w * 0.75f, h, mGridPaint);
 
         // 2. Draw Movement Joystick
-        float jx = mLayout.joyRelX * w;
-        float jy = mLayout.joyRelY * h;
-        float jr = mLayout.joyRelRadius * h;
-        mSkin.drawJoystick(canvas, jx, jy, jx, jy, jr, 0.86f, mDraggingJoy);
+        if (mLayout.joystickVisible) {
+            float jx = mLayout.joyRelX * w;
+            float jy = mLayout.joyRelY * h;
+            float jr = mLayout.joyRelRadius * h;
+            mSkin.drawJoystick(canvas, jx, jy, jx, jy, jr, 0.86f, mDraggingJoy);
 
-        mTextPaint.setTextSize(jr * 0.28f);
-        float joyTextY = jy - ((mTextPaint.descent() + mTextPaint.ascent()) / 2);
-        canvas.drawText("MOVE", jx, joyTextY, mTextPaint);
+            mTextPaint.setTextSize(jr * 0.28f);
+            float joyTextY = jy - ((mTextPaint.descent() + mTextPaint.ascent()) / 2);
+            canvas.drawText("MOVE", jx, joyTextY, mTextPaint);
+        }
 
         // 3. Draw All Buttons
         for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {

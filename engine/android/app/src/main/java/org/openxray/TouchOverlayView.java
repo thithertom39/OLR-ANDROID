@@ -130,6 +130,7 @@ public class TouchOverlayView extends View {
     private float mJoyThumbY = 0;
     private float mJoyRadius = 140;
     private int mJoyPointerId = -1;
+    private boolean mJoyVisible = true;
     private boolean mJoyActive = false;
 
     // Joystick keys currently pressed
@@ -423,6 +424,7 @@ public class TouchOverlayView extends View {
 
         TouchLayoutConfig.LayoutData layout = TouchLayoutConfig.loadLayout(getContext());
 
+        mJoyVisible = layout.joystickVisible;
         mJoyBaseX = layout.joyRelX * w;
         mJoyBaseY = layout.joyRelY * h;
         mJoyThumbX = mJoyBaseX;
@@ -496,6 +498,7 @@ public class TouchOverlayView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) return false;
         int action = event.getActionMasked();
         int actionIndex = event.getActionIndex();
 
@@ -537,8 +540,9 @@ public class TouchOverlayView extends View {
                 }
 
                 // 2. Check Joystick area (Near joystick base)
-                float joyDist = (float) Math.hypot(x - mJoyBaseX, y - mJoyBaseY);
-                if ((joyDist <= mJoyRadius * 1.6f || (x < getWidth() * 0.35f && y > getHeight() * 0.45f)) && mJoyPointerId == -1) {
+                if (mJoyVisible && mJoyPointerId == -1 &&
+                        (Math.hypot(x - mJoyBaseX, y - mJoyBaseY) <= mJoyRadius * 1.6f ||
+                         (x < getWidth() * 0.35f && y > getHeight() * 0.45f))) {
                     mJoyPointerId = pointerId;
                     mJoyActive = true;
                     updateJoystick(x, y);
@@ -745,8 +749,10 @@ public class TouchOverlayView extends View {
         if (!mInitialized) return;
 
         // 1. Draw Movement Joystick
-        mSkin.drawJoystick(canvas, mJoyBaseX, mJoyBaseY, mJoyThumbX, mJoyThumbY,
-                mJoyRadius, mOverlayAlpha, mJoyActive);
+        if (mJoyVisible) {
+            mSkin.drawJoystick(canvas, mJoyBaseX, mJoyBaseY, mJoyThumbX, mJoyThumbY,
+                    mJoyRadius, mOverlayAlpha, mJoyActive);
+        }
 
         // 2. Draw Touch Buttons
         for (TouchButton btn : mButtons) {

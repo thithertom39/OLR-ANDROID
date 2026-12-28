@@ -64,7 +64,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="48dp"
                 android:layout_marginEnd="6dp"
-                android:text="BUTTONS"
+                android:text="VISIBILITY"
                 android:textSize="12sp"
                 android:paddingHorizontal="12dp" />
 

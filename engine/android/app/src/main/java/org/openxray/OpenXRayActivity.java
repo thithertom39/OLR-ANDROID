@@ -885,6 +885,8 @@ public class OpenXRayActivity extends SDLActivity {
             return;
         }
 
+        // Do not put an invisible touch or camera target above the SDL surface.
+        if (!TouchLayoutConfig.loadLayout(this).overlayEnabled) return;
         mTouchOverlay = new TouchOverlayView(this);
 
         Intent intent = getIntent();

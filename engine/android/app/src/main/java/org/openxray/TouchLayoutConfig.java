@@ -37,6 +37,8 @@ public class TouchLayoutConfig {
     }
 
     public static class LayoutData {
+        public boolean overlayEnabled = true;
+        public boolean joystickVisible = true;
         public float joyRelX;
         public float joyRelY;
         public float joyRelRadius;
@@ -44,6 +46,8 @@ public class TouchLayoutConfig {
 
         public LayoutData copy() {
             LayoutData cp = new LayoutData();
+            cp.overlayEnabled = overlayEnabled;
+            cp.joystickVisible = joystickVisible;
             cp.joyRelX = this.joyRelX;
             cp.joyRelY = this.joyRelY;
             cp.joyRelRadius = this.joyRelRadius;
@@ -122,6 +126,8 @@ public class TouchLayoutConfig {
 
         try {
             JSONObject root = new JSONObject(jsonStr);
+            ld.overlayEnabled = root.optBoolean("overlay_enabled", true);
+            ld.joystickVisible = root.optBoolean("joy_visible", true);
             if (root.has("joy_x") && root.has("joy_y")) {
                 ld.joyRelX = (float) root.getDouble("joy_x");
                 ld.joyRelY = (float) root.getDouble("joy_y");
@@ -150,6 +156,8 @@ public class TouchLayoutConfig {
     public static void saveLayout(Context context, LayoutData layout) {
         try {
             JSONObject root = new JSONObject();
+            root.put("overlay_enabled", layout.overlayEnabled);
+            root.put("joy_visible", layout.joystickVisible);
             root.put("joy_x", (double) layout.joyRelX);
             root.put("joy_y", (double) layout.joyRelY);
 

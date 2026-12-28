@@ -53,7 +53,7 @@ public class ControlLayoutEditorActivity extends AppCompatActivity {
 
         mBtnSave.setOnClickListener(v -> {
             TouchLayoutConfig.saveLayout(this, mEditorView.getLayoutData());
-            Toast.makeText(this, "Control button layout saved!", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Control layout saved!", Toast.LENGTH_SHORT).show();
             finish();
         });
     }
@@ -71,18 +71,24 @@ public class ControlLayoutEditorActivity extends AppCompatActivity {
         java.util.List<String> ids = new java.util.ArrayList<>(layout.buttons.keySet());
         ids.remove("detector"); // No detector slot in OLR.
         java.util.Collections.sort(ids);
-        String[] labels = new String[ids.size()];
-        boolean[] checked = new boolean[ids.size()];
+        String[] labels = new String[ids.size() + 2];
+        boolean[] checked = new boolean[labels.length];
+        labels[0] = "Movement joystick";
+        checked[0] = layout.joystickVisible;
+        labels[1] = "Enable on-screen controls in game";
+        checked[1] = layout.overlayEnabled;
         for (int i = 0; i < ids.size(); i++) {
-            labels[i] = mEditorView.getButtonLabel(ids.get(i));
-            checked[i] = layout.buttons.get(ids.get(i)).visible;
+            labels[i + 2] = mEditorView.getButtonLabel(ids.get(i));
+            checked[i + 2] = layout.buttons.get(ids.get(i)).visible;
         }
         new AlertDialog.Builder(this)
-            .setTitle("Visible buttons")
+            .setTitle("Joystick and buttons")
             .setMultiChoiceItems(labels, checked, (dialog, index, visible) -> checked[index] = visible)
             .setPositiveButton("Apply", (dialog, which) -> {
+                layout.joystickVisible = checked[0];
+                layout.overlayEnabled = checked[1];
                 for (int i = 0; i < ids.size(); i++)
-                    layout.buttons.get(ids.get(i)).visible = checked[i];
+                    layout.buttons.get(ids.get(i)).visible = checked[i + 2];
                 mEditorView.invalidate();
             })
             .setNegativeButton("Cancel", null)
