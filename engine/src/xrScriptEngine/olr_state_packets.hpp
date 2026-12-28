@@ -68,7 +68,7 @@ static xr_string patch_olr_state_packets(std::string_view source, std::string_vi
 
 // STATE_Write(Human) embeds TraderAbstract before MonsterAbstract. The two
 // access flags are an interior field here, not the tail of a standalone trader.
-static xr_string patch_olr_human_packets(std::string_view source, std::string_view module)
+static xr_string patch_olr_creature_packets(std::string_view source, std::string_view module)
 {
     const bool net = module == "m_net_utils";
     if ((!net && module != "amk" && module != "xrs_utils" && module != "esc") ||
@@ -117,6 +117,24 @@ static xr_string patch_olr_human_packets(std::string_view source, std::string_vi
     if (net)
     {
         human("monster_full_packet(ret,spk,upk)");
+
+        // CSE_ALifeMonsterBase owns the only spec_object_id. se_monster
+        // follows it with job_online and was_in_smart_terrain.
+        const xr_string readId = indent + "ret.spec_obj_id = spk:r_u16()";
+        const xr_string writeId = indent + "spk:w_u16(ret.spec_obj_id)";
+        auto monster = [&](const xr_string& suffix)
+        {
+            const auto base = "monster_base_" + suffix;
+            const auto inner = "monster_" + suffix;
+            if (result.find("parse_" + inner + indent + "parse_skeleton_packet(ret,spk)" + readId) == result.npos ||
+                result.find("fill_" + inner + indent + "fill_skeleton_packet(ret,spk)" + writeId) == result.npos)
+                return;
+            const auto parse = "parse_" + base;
+            const auto fill = "fill_" + base;
+            paired(parse + readId, fill + writeId, parse, fill);
+        };
+        monster("packet(ret,spk)");
+        monster("full_packet(ret,spk,upk)");
         // HumanStalker already consumes/writes the single start dialog.
         const xr_string parse = "parse_human_stalker_full_packet(ret,spk,upk)";
         const xr_string fill = "fill_human_stalker_full_packet(ret,spk,upk)";
