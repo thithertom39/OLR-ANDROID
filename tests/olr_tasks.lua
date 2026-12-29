@@ -18,7 +18,7 @@ assert(load(src:match("(local parent_by_story.-local story_by_parent.-\n})").."\
     part("local function active_target","function CRandomTask:task_callback")..
     part("local function eligible_target","function CRandomTask:action_refuse_task")..
     part("function CRandomTask:check_task_props","function CRandomTask:active_task(")..
-    part("function CRandomTask:register_target","function CRandomTask:stats"),"@tasks"))()
+    part("local function register_matches","function CRandomTask:stats"),"@tasks"))()
 local T=CRandomTask
 T.task_info={}
 T.task_id_by_type={}

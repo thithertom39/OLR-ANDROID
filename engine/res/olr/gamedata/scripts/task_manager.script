@@ -861,57 +861,51 @@ function CRandomTask:init_reward_dialog(dlg, parent)
 
 end
 --' Регистрация целей для квестов.
+local function register_matches(entries, obj)
+    if not entries then return end
+    for _,desc in ipairs(entries) do
+        local ids = desc.target_objects or {}
+        desc.target_objects = ids
+        ids[#ids+1] = obj.id
+    end
+end
+
 function CRandomTask:register_target(obj)
-	if IsStalker(obj) then
-		--' Возможно регистрируется цель для квеста "убить сталкера"
-		for k,v in pairs(self.task_id_by_type["kill_stalker"]) do	
-			if obj.alive ~= nil and obj:alive() == true and
-				obj:profile_name() == self.task_info[v].target 
-			then
-				if self.task_info[v].target_objects == nil then
-					self.task_info[v].target_objects = {}
-				end
---				printf("@@@register new target %s[%s] for task %s", obj:name(), obj.id, v)
-				table.insert(self.task_info[v].target_objects, obj.id)
-			end
-		end
-
-	elseif obj:clsid() == clsid.smart_terrain then
-		--' Возможно регистрируется цель для квеста "вынести лагерь"
-		for k,v in pairs(self.task_id_by_type["eliminate_lager"]) do
-			if obj:name() == self.task_info[v].target then
-				if self.task_info[v].target_objects == nil then
-					self.task_info[v].target_objects = {}
-				end
-				table.insert(self.task_info[v].target_objects, obj.id)
-			end
-		end
-		--' Либо регистрируется цель для квеста "защитить лагерь"
-		for k,v in pairs(self.task_id_by_type["defend_lager"]) do
-			if obj:name() == self.task_info[v].target then
-				--' Проверка что в кастом дате указано от кого защищать
-				if self.task_info[v].target_objects == nil then
-					self.task_info[v].target_objects = {}
-				end
-				table.insert(self.task_info[v].target_objects, obj.id)
-			end
-		end
-
-	else
-		--' Возможно регистрируется цель для квеста "найти предмет"
-		for k,v in pairs(self.task_id_by_type["find_item"]) do
-			if obj:section_name() == self.task_info[v].target then
-				if self.task_info[v].target_objects == nil then
-					self.task_info[v].target_objects = {}
-				end
-				table.insert(self.task_info[v].target_objects, obj.id)
-			end				
-		end
-	end
+    -- Task definitions are static. Index them on first registration instead
+    -- of asking the same native object for its name once per candidate.
+    if not self.targets_by_name then
+        self.targets_by_name = {}
+        for kind,keys in pairs(self.task_id_by_type) do
+            local by_name = {}
+            self.targets_by_name[kind] = by_name
+            for _,key in ipairs(keys) do
+                local desc = self.task_info[key]
+                if desc.target then
+                    local entries = by_name[desc.target] or {}
+                    by_name[desc.target] = entries
+                    entries[#entries+1] = desc
+                end
+            end
+        end
+    end
+    local index = self.targets_by_name
+    if IsStalker(obj) then
+        if obj.alive and obj:alive() and index.kill_stalker then
+            register_matches(index.kill_stalker[obj:profile_name()],obj)
+        end
+    elseif obj:clsid() == clsid.smart_terrain then
+        local name = obj:name()
+        if index.eliminate_lager then register_matches(index.eliminate_lager[name],obj) end
+        if index.defend_lager then register_matches(index.defend_lager[name],obj) end
+    elseif index.find_item then
+        register_matches(index.find_item[obj:section_name()],obj)
+    end
 end
 --' ОТРегистрация целей для квестов.
 local function remove_registered_target(self,kind,id)
-    for _,task_id in pairs(self.task_id_by_type[kind]) do
+    local keys = self.task_id_by_type[kind]
+    if not keys then return end
+    for _,task_id in ipairs(keys) do
         local ids = self.task_info[task_id].target_objects
         if ids then
             for i=#ids,1,-1 do
