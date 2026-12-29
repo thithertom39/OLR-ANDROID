@@ -435,26 +435,34 @@ void CPhysicsShellHolder::PHSaveState(NET_Packet& P)
 }
 void CPhysicsShellHolder::PHLoadState(IReader& P)
 {
-    //	Flags8 lflags;
-    IKinematics* K = Visual() ? Visual()->dcast_PKinematics() : nullptr;
-    //	P.r_u8 (lflags.flags);
-    if (K)
-    {
-        K->LL_SetBonesVisible(P.r_u64());
-        K->LL_SetBoneRoot(P.r_u16());
-    }
-
+    // PHSaveState always writes the mask and root, even without IKinematics.
+    constexpr intptr_t headerSize = sizeof(u64) + 2 * sizeof(u16) + 6 * sizeof(float);
+    CHECK_OR_EXIT(P.elapsed() >= headerSize, "Truncated inventory physics header");
+    const u64 visible = P.r_u64();
+    const u16 root = P.r_u16();
     Fvector min = P.r_vec3();
     Fvector max = P.r_vec3();
-
     VERIFY(!min.similar(max));
 
-    u16 bones_number = P.r_u16();
+    const u16 bones_number = P.r_u16();
+    // SPHNetState::net_Save writes three q8 coordinates, four q8
+    // quaternion components and one enabled flag per element.
+    constexpr intptr_t stateSize = 3 + 4 + 1;
+    CHECK_OR_EXIT(bones_number <= P.elapsed() / stateSize, "Truncated inventory physics states");
+    CHECK_OR_EXIT(bones_number <= PHGetSyncItemsNumber(), "Saved physics states exceed shell elements");
+    IKinematics* K = Visual() ? Visual()->dcast_PKinematics() : nullptr;
+    if (K)
+    {
+        K->LL_SetBonesVisible(visible);
+        K->LL_SetBoneRoot(root);
+    }
     for (u16 i = 0; i < bones_number; i++)
     {
+        auto* sync = PHGetSyncItem(i);
+        CHECK_OR_EXIT(sync, "Missing inventory physics element");
         SPHNetState state;
         state.net_Load(P, min, max);
-        PHGetSyncItem(i)->set_State(state);
+        sync->set_State(state);
     }
 }
 

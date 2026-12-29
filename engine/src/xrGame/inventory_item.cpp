@@ -370,9 +370,13 @@ void CInventoryItem::save(NET_Packet& packet)
         return;
     }
 
-    u8 _num_items = (u8)object().PHGetSyncItemsNumber();
-    packet.w_u8(_num_items);
-    object().PHSaveState(packet);
+    // A zero count terminates the inventory block in load(), including
+    // detached items whose physics shell has not been created yet.
+    const u16 count = object().PHGetSyncItemsNumber();
+    CHECK_OR_EXIT(count <= u8(-1), "Inventory physics count exceeds save format");
+    packet.w_u8(static_cast<u8>(count));
+    if (count)
+        object().PHSaveState(packet);
 }
 
 void CInventoryItem::net_Import(NET_Packet& P)
@@ -785,6 +789,7 @@ void CInventoryItem::load(IReader& packet)
     if (!object().PPhysicsShell())
     {
         object().setup_physic_shell();
+        CHECK_OR_EXIT(object().PPhysicsShell(), "Cannot restore inventory physics shell");
         object().PPhysicsShell()->Disable();
     }
 
