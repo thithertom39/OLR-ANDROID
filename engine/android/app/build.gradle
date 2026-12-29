@@ -12,8 +12,8 @@ android {
         applicationId "org.openxray.olr"
         minSdk 24
         targetSdk 34
-        versionCode 4
-        versionName "0.2.2-olr25"
+        versionCode 5
+        versionName "0.2.3-olr25"
 
         // Crash reporting to GitHub issues. Everything is opt-in at build time
         // so a plain checkout ships a binary with no credentials in it:
