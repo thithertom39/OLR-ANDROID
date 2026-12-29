@@ -56,6 +56,29 @@ static xr_string patch_olr_state_packets(std::string_view source, std::string_vi
         }
     };
 
+    // O_BRKBL inherits DynamicObjectVisual, not ObjectPhysic. Its entire
+    // suffix is health (one float). The AMK helpers used a different class's
+    // type/mass/fixed_bones layout. Keep health opaque when editing visuals.
+    if (!net)
+    {
+        const auto getter = result.find("\nfunction get_breakable_data(sobj)");
+        const auto setter = result.find("\nfunction set_breakable_data(t,sobj)");
+        const auto read = prefix + ".parse_object_physic_packet(t,stpk,uppk,size)";
+        const auto write = prefix + ".fill_object_physic_packet(t,stpk,uppk)";
+        const auto r = result.find(read, getter);
+        const auto w = result.find(write, setter);
+        if (getter < setter && r < result.find("\nend", getter) && w < result.find("\nend", setter) &&
+            result.find(prefix + ".parse_visual_packet(t,stpk,uppk,size)", getter) < r &&
+            result.find(prefix + ".fill_visual_packet(t,stpk,uppk)", setter) < w &&
+            result.find("return t", r) < setter && r < w)
+        {
+            result.replace(w, write.size(), "writevu8uN(stpk,assert(t.olr_state_tail))");
+            result.replace(r, read.size(), "t.olr_state_tail=readvu8uN(stpk,stpk:r_elapsed())");
+        }
+    }
+    else
+        patch("breakable", "", "");
+
     // can_take, closed, tip_text
     patch("invbox", prefix + ".parse_visual_packet(t,stpk,uppk,size)", prefix + ".fill_visual_packet(t,stpk,uppk)");
     // deadbody_can_take and deadbody_closed

@@ -84,6 +84,7 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
         include("set_restrictor_params")
     end
     local cases={
+        breakable="vis"..byte(0,1)..byte(0,0,128,63),
         trader="vis"..byte(0,1)..string.rep("M",4).."profile"..zero..string.rep("F",4).."class"..zero..
             string.rep("R",12).."name"..byte(0,0,1),
         spawner=byte(0,1,2,23,0,44,0),
@@ -108,5 +109,5 @@ for _,name in ipairs({"m_net_utils","amk","xrs_utils"}) do
         env["set_"..kind.."_data"](data,obj)
         assert(obj.done)
     end
-    print("PASS",name,"invbox trader spawner anomaly")
+    print("PASS",name,"invbox breakable trader spawner anomaly")
 end
