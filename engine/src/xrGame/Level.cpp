@@ -413,6 +413,9 @@ void CLevel::OnFrame()
 {
     ZoneScoped;
     [[maybe_unused]] AndroidCpuProfile::Scope levelProbe(AndroidCpuProfile::Phase::Level);
+#ifdef XR_PLATFORM_ANDROID
+    UpdateOlrGamepad();
+#endif
 
 #ifdef DEBUG
     DBG_RenderUpdate();

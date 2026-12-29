@@ -21,6 +21,9 @@
 #include "xrScriptEngine/script_callback_ex.h"
 #include "script_game_object.h"
 #include "HudSound.h"
+#ifdef XR_PLATFORM_ANDROID
+#include "xrEngine/xr_input.h"
+#endif
 
 CWeaponMagazined::CWeaponMagazined(ESoundTypes eSoundType) : CWeapon(), m_bStopedAfterQueueFired(false)
 {
@@ -620,6 +623,10 @@ void CWeaponMagazined::state_MagEmpty(float dt) {}
 void CWeaponMagazined::SetDefaults() { CWeapon::SetDefaults(); }
 void CWeaponMagazined::OnShot()
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (Core.Params && std::strstr(Core.Params, "-olr") && ParentIsActor() && GetHUDmode() && pInput)
+        pInput->Feedback(CInput::FeedbackController, 0.32f, 0.58f, 0.065f);
+#endif
     // Sound
     //Alundaio: LAYERED_SND_SHOOT
     m_layered_sounds.PlaySound(m_sSndShotCurrent.c_str(), get_LastFP(), H_Root(), !!GetHUDmode(), false, (u8)-1);

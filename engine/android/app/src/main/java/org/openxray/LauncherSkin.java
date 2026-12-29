@@ -199,7 +199,7 @@ final class LauncherSkin {
                     atlas = optionsPanel;
                     leftSlice = 20; topSlice = 34; rightSlice = 11; bottomSlice = 16;
                 } else {
-                    atlas = panelId == R.id.launcher_touch_panel ? touchPanel : mainPanel;
+                    atlas = (panelId == R.id.launcher_touch_panel || panelId == R.id.launcher_gamepad_panel) ? touchPanel : mainPanel;
                     leftSlice = 28; topSlice = 45; rightSlice = 17; bottomSlice = 16;
                 }
                 view.setBackground(new DdsAtlasPanel(atlas, view.getResources(),
@@ -234,11 +234,11 @@ final class LauncherSkin {
                     // Path: text centered across the ui_frame panel.
                     // Touch: beam occupies the LEFT portion of ui_common3.
                     if (parentId == R.id.launcher_path_panel ||
-                            parentId == R.id.launcher_touch_panel) {
+                            parentId == R.id.launcher_touch_panel || parentId == R.id.launcher_gamepad_panel) {
                         ViewGroup.LayoutParams params = text.getLayoutParams();
                         params.width = ViewGroup.LayoutParams.MATCH_PARENT;
                         text.setLayoutParams(params);
-                        text.setTranslationX(parentId == R.id.launcher_touch_panel ?
+                        text.setTranslationX((parentId == R.id.launcher_touch_panel || parentId == R.id.launcher_gamepad_panel) ?
                                 -dp(view, 32) : 0f);
                     } else if (parentId == R.id.launcher_options_panel) {
                         ViewGroup.LayoutParams params = text.getLayoutParams();
@@ -265,7 +265,7 @@ final class LauncherSkin {
             int kind = (id == R.id.btn_open_settings || id == R.id.btn_start_game) ? 1 :
                     id == R.id.btn_settings_back ? 2 :
                     (id == R.id.btn_browse_path || id == R.id.btn_check_path ||
-                     id == R.id.btn_view_logs || id == R.id.btn_report_bug) ? 3 : 4;
+                     id == R.id.btn_view_logs) ? 3 : 4;
             Bitmap texture = kind == 1 ? mainButton : kind == 2 ? backButton :
                     kind == 3 ? actionButton : compact;
             applyMenuButton(button, heading, texture,
@@ -586,3 +586,4 @@ final class LauncherSkin {
         @Override public int getOpacity() {return PixelFormat.TRANSLUCENT;}
     }
 }
+

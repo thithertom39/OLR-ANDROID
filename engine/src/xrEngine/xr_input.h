@@ -188,6 +188,7 @@ private:
     std::bitset<COUNT_MOUSE_BUTTONS> mouseState;
     int mouseAxisState[COUNT_MOUSE_AXIS];
     ControllerState controllerState;
+    float controllerRawAxes[SDL_CONTROLLER_AXIS_MAX]{};
 
     xr_vector<IInputReceiver*> cbStack;
 
@@ -204,6 +205,9 @@ private:
     bool uiTouchMoved = false;
     bool uiTouchContextClick = false;
     void TouchUpdate();
+    bool padSettingsApplied = false;
+    bool padRumbleEnabled = true;
+    void ApplyAndroidPadSettings();
 #endif
     void KeyUpdate();
     void ControllerUpdate();

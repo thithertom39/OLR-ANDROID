@@ -8,6 +8,11 @@
 #include "xrCore/Text/StringConversion.hpp"
 
 #include <locale>
+#ifdef XR_PLATFORM_ANDROID
+#include <SDL_system.h>
+#include <cstdlib>
+#include <cstring>
+#endif
 
 CInput* pInput = nullptr;
 
@@ -43,6 +48,8 @@ ENGINE_API Flags32 psMouseInvert = {};
 ENGINE_API float psControllerStickSensX = 0.12f;
 ENGINE_API float psControllerStickSensY = 0.7f;
 ENGINE_API float psControllerStickSensScale = 1.f;
+ENGINE_API float psControllerAimSensScale = 0.65f;
+ENGINE_API float psControllerLookAcceleration = 0.5f;
 ENGINE_API float psControllerStickInnerDeadZone = 0.15f;
 ENGINE_API float psControllerStickOuterDeadZone = 0.96f;
 ENGINE_API float psControllerStickAngularDeadZone = 0.95f;
@@ -145,6 +152,25 @@ void CInput::DumpStatistics(IGameFont& font, IPerformanceAlert* alert)
 
 void CInput::SetCurrentInputType(InputType type)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (type == KeyboardMouse && currentInputType == Controller)
+    {
+        const auto previous = controllerState;
+        controllerState = {};
+        for (float& axis : controllerRawAxes) axis = 0.f;
+        if (auto* ir = CurrentIR())
+        {
+            for (int b = 0; b < XR_CONTROLLER_BUTTON_COUNT; ++b)
+                if (previous.buttons[b])
+                    ir->IR_OnControllerRelease(XR_CONTROLLER_BUTTON_INVALID + 1 + b, {});
+            for (int a = XR_CONTROLLER_AXIS_INVALID + 1; a < XR_CONTROLLER_AXIS_MAX; ++a)
+                if (!fis_zero(previous.get_axis(a).magnitude))
+                    ir->IR_OnControllerRelease(a, {});
+        }
+        SDL_AndroidSendMessage(0x8002, -2);
+        SDL_AndroidSendMessage(0x8003, 0);
+    }
+#endif
     currentInputType = type;
 
     switch (type)
@@ -363,8 +389,14 @@ void CInput::KeyUpdate()
         return;
     }
 
-    if (count)
-        SetCurrentInputType(KeyboardMouse);
+    // Releasing a touch button when switching to a controller is not a
+    // fresh keyboard input. Only a new key press changes the active modality.
+    for (int i = 0; i < count; ++i)
+        if (events[i].type == SDL_KEYDOWN && !events[i].key.repeat)
+        {
+            if (currentInputType != KeyboardMouse) SetCurrentInputType(KeyboardMouse);
+            break;
+        }
 
     // If textInputCounter has changed,
     // we assume that text input target changed.
@@ -418,9 +450,44 @@ bool ControllerState::attitude_changed() const
     return gyroscope.similar(Fvector{ 0.f, 0.f, 0.f }, psControllerSensorDeadZone);
 }
 
+#ifdef XR_PLATFORM_ANDROID
+void CInput::ApplyAndroidPadSettings()
+{
+    if (padSettingsApplied) return;
+    padSettingsApplied = true;
+    if (!Core.Params || !std::strstr(Core.Params, "-olr")) return;
+
+    const auto option = [](const char* name, int fallback, int min, int max)
+    {
+        const char* pos = std::strstr(Core.Params, name);
+        if (!pos) return fallback;
+        pos += std::strlen(name);
+        char* end = nullptr;
+        const long value = std::strtol(pos, &end, 10);
+        if (end == pos) return fallback;
+        return static_cast<int>(value < min ? min : (value > max ? max : value));
+    };
+    psControllerStickSensX = 0.12f * option("-pad_x ", 100, 10, 300) / 100.f;
+    psControllerStickSensY = 0.7f * option("-pad_y ", 100, 10, 300) / 100.f;
+    psControllerAimSensScale = option("-pad_ads ", 65, 10, 150) / 100.f;
+    psControllerLookAcceleration = option("-pad_accel ", 50, 0, 100) / 100.f;
+    psControllerStickInnerDeadZone = option("-pad_deadzone ", 15, 0, 35) / 100.f;
+    psControllerStickOuterDeadZone = 0.96f;
+    padRumbleEnabled = option("-pad_rumble ", 1, 0, 1) != 0;
+    psControllerFlags.set(ControllerInvertY, option("-pad_invert_y ", 0, 0, 1) != 0);
+    const bool gyro = option("-pad_gyro ", 0, 0, 1) != 0;
+    psControllerFlags.set(ControllerEnableSensors, gyro);
+    for (auto* controller : controllers)
+        SDL_GameControllerSetSensorEnabled(controller, SDL_SENSOR_GYRO, gyro ? SDL_TRUE : SDL_FALSE);
+}
+#endif
+
 void CInput::ControllerUpdate()
 {
     ZoneScoped;
+#ifdef XR_PLATFORM_ANDROID
+    ApplyAndroidPadSettings();
+#endif
 
     constexpr int ControllerButtonToKey[] =
     {
@@ -447,6 +514,7 @@ void CInput::ControllerUpdate()
         XR_CONTROLLER_BUTTON_TOUCHPAD,
     };
 
+    auto& axes = controllerRawAxes;
     SDL_Event events[MAX_CONTROLLER_EVENTS];
     auto count = SDL_PeepEvents(events, MAX_CONTROLLER_EVENTS,
         SDL_GETEVENT, SDL_CONTROLLERDEVICEADDED, SDL_CONTROLLERDEVICEREMAPPED);
@@ -468,6 +536,25 @@ void CInput::ControllerUpdate()
             {
                 SDL_GameControllerClose(*it);
                 controllers.erase(it);
+                if (controllerState.id == event.cdevice.which || controllers.empty())
+                {
+                    const auto previous = controllerState;
+                    controllerState = {};
+                    for (float& axis : axes) axis = 0.f;
+                    if (auto* ir = CurrentIR())
+                    {
+                        for (int b = 0; b < XR_CONTROLLER_BUTTON_COUNT; ++b)
+                            if (previous.buttons[b])
+                                ir->IR_OnControllerRelease(ControllerButtonToKey[b], {});
+                        for (int a = XR_CONTROLLER_AXIS_INVALID + 1; a < XR_CONTROLLER_AXIS_MAX; ++a)
+                            if (!fis_zero(previous.get_axis(a).magnitude))
+                                ir->IR_OnControllerRelease(a, {});
+                    }
+#ifdef XR_PLATFORM_ANDROID
+                    SDL_AndroidSendMessage(0x8002, -2);
+                    SDL_AndroidSendMessage(0x8003, 0);
+#endif
+                }
             }
             break;
         }
@@ -486,9 +573,9 @@ void CInput::ControllerUpdate()
     count = SDL_PeepEvents(nullptr, 0,
         SDL_PEEKEVENT, SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERTOUCHPADUP);
 
-    if (count)
+    if (count && currentInputType != Controller)
         SetCurrentInputType(Controller);
-    else if (currentInputType != Controller)
+    else if (!count && currentInputType != Controller)
         return;
 
     SDL_PumpEvents();
@@ -499,9 +586,11 @@ void CInput::ControllerUpdate()
     constexpr ControllerAxisState releasedAxis{};
 
     static_assert(SDL_CONTROLLER_AXIS_MAX == 6, "Align the depending code with the changes in SDL_GameControllerAxis.");
-    static float axes[SDL_CONTROLLER_AXIS_MAX]{};
     bool axisMoved[SDL_CONTROLLER_AXIS_MAX]{};
     const auto controllerPrev = controllerState;
+#ifdef XR_PLATFORM_ANDROID
+    bool padActivity = false;
+#endif
 
     for (int i = 0; i < count; ++i)
     {
@@ -514,8 +603,13 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.caxis.which) // don't write if don't really need to
                 controllerState.id = event.caxis.which;
 
+            if (event.caxis.axis >= SDL_CONTROLLER_AXIS_MAX) break;
             axisMoved[event.caxis.axis] = true;
             axes[event.caxis.axis] = event.caxis.value;
+#ifdef XR_PLATFORM_ANDROID
+            if (std::abs(static_cast<int>(event.caxis.value)) > SDL_JOYSTICK_AXIS_MAX / 4)
+                padActivity = true;
+#endif
             break;
         }
 
@@ -523,6 +617,10 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.cbutton.which) // don't write if don't really need to
                 controllerState.id = event.cbutton.which;
 
+            if (event.cbutton.button >= XR_CONTROLLER_BUTTON_COUNT) break;
+#ifdef XR_PLATFORM_ANDROID
+            padActivity = true;
+#endif
             controllerState.buttons[event.cbutton.button] = true;
             if (auto* ir = CurrentIR())
                 ir->IR_OnControllerPress(ControllerButtonToKey[event.cbutton.button], pressedAxis);
@@ -532,6 +630,7 @@ void CInput::ControllerUpdate()
             if (controllerState.id != event.cbutton.which) // don't write if don't really need to
                 controllerState.id = event.cbutton.which;
 
+            if (event.cbutton.button >= XR_CONTROLLER_BUTTON_COUNT) break;
             controllerState.buttons[event.cbutton.button] = false;
             if (auto* ir = CurrentIR())
                 ir->IR_OnControllerRelease(ControllerButtonToKey[event.cbutton.button], releasedAxis);
@@ -555,6 +654,9 @@ void CInput::ControllerUpdate()
         } // switch (event.type)
     }
 
+#ifdef XR_PLATFORM_ANDROID
+    if (padActivity) SDL_AndroidSendMessage(0x8003, 1);
+#endif
     if (auto* ir = CurrentIR())
     {
         for (int i = 0; i < XR_CONTROLLER_BUTTON_COUNT; ++i)
@@ -571,7 +673,7 @@ void CInput::ControllerUpdate()
     {
         float magnitude = axis.magnitude();
 
-        if (magnitude <= innerDeadZone || psControllerStickInnerDeadZone >= 1.0f)
+        if (magnitude <= innerDeadZone || outerDeadZone <= innerDeadZone || psControllerStickInnerDeadZone >= 1.0f)
             return {};
 
         axis.div(magnitude);
@@ -586,7 +688,14 @@ void CInput::ControllerUpdate()
 
     const auto applyTriggerDeadZone = [](float value) -> ControllerAxisState
     {
-        return value / SDL_JOYSTICK_AXIS_MAX;
+        float normalized = value / SDL_JOYSTICK_AXIS_MAX;
+        clamp(normalized, 0.f, 1.f);
+#ifdef XR_PLATFORM_ANDROID
+        // Small resting-trigger noise must never fire a weapon or aim.
+        if (normalized <= 0.12f) return {};
+        normalized = (normalized - 0.12f) / 0.88f;
+#endif
+        return normalized;
     };
 
     if (axisMoved[0] || axisMoved[1])
@@ -822,6 +931,7 @@ void CInput::iCapture(IInputReceiver* p)
 
     // prepare for _new_ controller
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
 }
 
 void CInput::iRelease(IInputReceiver* p)
@@ -858,6 +968,7 @@ void CInput::OnAppActivate(void)
     mouseState.reset();
     keyboardState.reset();
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
 }
 
 void CInput::OnAppDeactivate(void)
@@ -875,6 +986,10 @@ void CInput::OnAppDeactivate(void)
 #endif
     keyboardState.reset();
     controllerState = {};
+    for (float& axis : controllerRawAxes) axis = 0.f;
+#ifdef XR_PLATFORM_ANDROID
+    SDL_AndroidSendMessage(0x8002, -2);
+#endif
 }
 
 void CInput::OnFrame(void)
@@ -925,6 +1040,9 @@ bool CInput::IsExclusiveMode() const
 
 void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
 {
+#ifdef XR_PLATFORM_ANDROID
+    if (!padRumbleEnabled || !IsCurrentInputTypeController()) return;
+#endif
     const u16 s1_rumble = iFloor(u16(-1) * clampr(s1, 0.0f, 1.0f));
     const u16 s2_rumble = iFloor(u16(-1) * clampr(s2, 0.0f, 1.0f));
     const u32 duration_ms = duration < 0.f ? 0 : iFloor(duration * 1000.f);
@@ -936,7 +1054,7 @@ void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
         if (controllerState.id != -1)
         {
             const auto controller = SDL_GameControllerFromInstanceID(controllerState.id);
-            SDL_GameControllerRumble(controller, s1_rumble, s2_rumble, duration_ms);
+            if (controller) SDL_GameControllerRumble(controller, s1_rumble, s2_rumble, duration_ms);
         }
         break;
     }
@@ -946,7 +1064,7 @@ void CInput::Feedback(FeedbackType type, float s1, float s2, float duration)
         if (controllerState.id != -1)
         {
             const auto controller = SDL_GameControllerFromInstanceID(controllerState.id);
-            SDL_GameControllerRumbleTriggers(controller, s1_rumble, s2_rumble, duration_ms);
+            if (controller) SDL_GameControllerRumbleTriggers(controller, s1_rumble, s2_rumble, duration_ms);
         }
         break;
     }

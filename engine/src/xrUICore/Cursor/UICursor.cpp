@@ -88,11 +88,15 @@ void CUICursor::OnRender()
     }
 #endif
 
-#ifndef XR_PLATFORM_ANDROID
+#ifdef XR_PLATFORM_ANDROID
+    // Touch users keep the cursor-free UI. A physical controller needs a
+    // visible pointer for inventory grids and mouse-oriented legacy screens.
+    if (!pInput || !pInput->IsCurrentInputTypeController())
+        return;
+#endif
     m_static->SetWndPos(vPos);
     m_static->Update();
     m_static->Draw();
-#endif // Keep hit-testing, hints and absolute touch input; hide only the sprite.
 }
 
 void CUICursor::SetUICursorPosition(Fvector2 pos)
@@ -117,7 +121,11 @@ void CUICursor::SetTouchPosition(float x, float y)
 void CUICursor::UpdateCursorPosition(Fvector2 pos)
 {
     vPrevPos = vPos;
-    if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor)
+    if (pInput->IsExclusiveMode() || !m_bound_to_system_cursor
+#ifdef XR_PLATFORM_ANDROID
+        || pInput->IsCurrentInputTypeController()
+#endif
+    )
     {
         constexpr float sens = 1.0f;
         vPos.x += pos.x * sens * correction.x;
