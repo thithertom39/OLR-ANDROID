@@ -1,4 +1,5 @@
 #include "pch_script.h"
+#include "xrCore/AndroidCpuProfile.h"
 #include "xrCore/PacketTrace.h"
 #include "xrServer_Objects_ALife_All.h"
 #include "Level.h"
@@ -14,6 +15,7 @@
 
 void CLevel::cl_Process_Spawn(NET_Packet& P)
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::Spawn);
     // Begin analysis
     shared_str s_name;
     P.r_stringZ(s_name);

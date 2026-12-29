@@ -3,6 +3,7 @@
 //////////////////////////////////////////////////////////////////////
 
 #include "stdafx.h"
+#include "xrCore/AndroidCpuProfile.h"
 #include "glTextureBindings.h"
 #include "xrEngine/frame_trace.h"
 
@@ -185,6 +186,7 @@ void fix_texture_name(pstr fn)
 GLuint CRender::texture_load(LPCSTR fRName, u64& ret_msize, GLenum& ret_desc, GLint& width, GLint& height,
     bool& outOfMemory)
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::TextureLoad);
     ret_msize = 0;
     width = 0;
     height = 0;

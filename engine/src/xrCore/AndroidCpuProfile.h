@@ -13,6 +13,7 @@ enum class Phase : unsigned
     LocalContextAlloc,
     StalkerTotal, StalkerObjectHandler, StalkerAnimation, StalkerAgent, StalkerVision, StalkerMemory,
     StalkerInherited, StalkerThink, StalkerBrain, StalkerMovement, StalkerTouch, StalkerInventory, StalkerPhysics,
+    AlifeSwitch, AlifeScheduled, Online, Offline, Spawn, TextureLoad,
     Count
 };
 

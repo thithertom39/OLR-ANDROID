@@ -79,6 +79,7 @@ float CALifeUpdateManager::shedule_Scale() const
 
 void CALifeUpdateManager::update_switch()
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::AlifeSwitch);
     init_ef_storage();
 
     START_PROFILE("ALife/switch");
@@ -88,6 +89,7 @@ void CALifeUpdateManager::update_switch()
 
 void CALifeUpdateManager::update_scheduled(bool init_ef)
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::AlifeScheduled);
     if (init_ef)
         init_ef_storage();
 

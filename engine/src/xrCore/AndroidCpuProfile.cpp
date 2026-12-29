@@ -23,7 +23,8 @@ constexpr const char* Names[] = {
     "scheduler_rt", "scheduler_normal", "scheduler_registration", "scheduler_rt_work", "scheduler_normal_work",
     "local_sort", "local_context_alloc",
     "stalker_total", "stalker_object_handler", "stalker_animation", "stalker_agent", "stalker_vision", "stalker_memory",
-    "stalker_inherited", "stalker_think", "stalker_brain", "stalker_movement", "stalker_touch", "stalker_inventory", "stalker_physics"
+    "stalker_inherited", "stalker_think", "stalker_brain", "stalker_movement", "stalker_touch", "stalker_inventory", "stalker_physics",
+    "alife_switch", "alife_scheduled", "online", "offline", "spawn", "texture_load"
 };
 static_assert(sizeof(Names) / sizeof(Names[0]) == PhaseCount);
 
@@ -56,6 +57,7 @@ struct State
     unsigned stalkerMaxElapsedMs = 0;
     std::array<Timing, PhaseCount> frame{};
     std::array<Timing, PhaseCount> window{};
+    std::array<std::uint64_t, PhaseCount> peak{};
     ScheduledTypes frameTypes;
     ScheduledTypes windowTypes;
 };
@@ -213,7 +215,10 @@ void FinishFrame(bool eligible, const void* level, unsigned frame)
     if (state.sampled)
     {
         for (unsigned i = 0; i < PhaseCount; ++i)
+        {
             Accumulate(state.window[i], state.frame[i]);
+            state.peak[i] = std::max(state.peak[i], state.frame[i].wallNs);
+        }
         for (unsigned i = 0; i < state.frameTypes.size; ++i)
             AccumulateScheduled(state.windowTypes, state.frameTypes.types[i]);
         for (const auto& value : state.frameTypes.overflow)
@@ -253,7 +258,7 @@ void FinishFrame(bool eligible, const void* level, unsigned frame)
             " stalker_updates=%u stalker_dt_sum_ms=%llu stalker_dt_max_ms=%u metrics=wall_ms/cpu_ms/calls_per_sample",
             frame, state.frameCount, state.sampleCount, SampleStride, double(end - state.windowStart) * 1e-6,
             state.stalkerUpdates, static_cast<unsigned long long>(state.stalkerElapsedMs), state.stalkerMaxElapsedMs);
-        for (unsigned i = unsigned(Phase::StalkerTotal); i < PhaseCount && used >= 0 && size_t(used) < sizeof(line); ++i)
+        for (unsigned i = unsigned(Phase::StalkerTotal); i < unsigned(Phase::AlifeSwitch) && used >= 0 && size_t(used) < sizeof(line); ++i)
         {
             const auto& value = state.window[i];
             used += std::snprintf(line + used, sizeof(line) - size_t(used), " %s=%.3f/%.3f/%.2f",
@@ -262,10 +267,21 @@ void FinishFrame(bool eligible, const void* level, unsigned frame)
                 double(value.calls) / state.sampleCount);
         }
         Msg("%s", line);
+        used = std::snprintf(line, sizeof(line),
+            "* [olr_hitch] device_frame=%u sampled=%u metrics=mean_ms/peak_frame_ms/calls",
+            frame, state.sampleCount);
+        for (unsigned i = unsigned(Phase::AlifeSwitch); i < PhaseCount && used >= 0 && size_t(used) < sizeof(line); ++i)
+        {
+            const auto& value = state.window[i];
+            used += std::snprintf(line + used, sizeof(line) - size_t(used), " %s=%.3f/%.3f/%u",
+                Names[i], double(value.wallNs) * ms, double(state.peak[i]) * 1e-6, value.calls);
+        }
+        Msg("%s", line);
         PrintScheduledTypes(frame);
     }
     state.windowStart = end;
     state.window = {};
+    state.peak = {};
     state.windowTypes = {};
     state.frameCount = 0;
     state.sampleCount = 0;

@@ -7,6 +7,7 @@
 ////////////////////////////////////////////////////////////////////////////
 
 #include "StdAfx.h"
+#include "xrCore/AndroidCpuProfile.h"
 #include "alife_switch_manager.h"
 #include "xrServer_Objects_ALife.h"
 #include "alife_graph_registry.h"
@@ -105,6 +106,7 @@ void CALifeSwitchManager::remove_online(CSE_ALifeDynamicObject* object, bool upd
 
 void CALifeSwitchManager::switch_online(CSE_ALifeDynamicObject* object)
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::Online);
     START_PROFILE("ALife/switch/switch_online")
 #ifdef DEBUG
     //	if (psAI_Flags.test(aiALife))
@@ -118,6 +120,7 @@ void CALifeSwitchManager::switch_online(CSE_ALifeDynamicObject* object)
 
 void CALifeSwitchManager::switch_offline(CSE_ALifeDynamicObject* object)
 {
+    [[maybe_unused]] AndroidCpuProfile::Scope olrTiming(AndroidCpuProfile::Phase::Offline);
     START_PROFILE("ALife/switch/switch_offline")
 #ifdef DEBUG
     //	if (psAI_Flags.test(aiALife))
