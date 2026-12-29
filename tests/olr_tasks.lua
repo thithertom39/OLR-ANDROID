@@ -13,6 +13,9 @@ end
 CRandomTask={}
 assert(load(src:match("(local parent_by_story.-local story_by_parent.-\n})").."\n"..
     src:match("(local function read_defend_target.-\nend)").."\n"..
+    part("function CRandomTask:save(","local function read_defend_target")..
+    part("function CRandomTask:load(","function CRandomTask:gen_phrase_id")..
+    part("local function active_target","function CRandomTask:task_callback")..
     part("local function eligible_target","function CRandomTask:action_refuse_task")..
     part("function CRandomTask:check_task_props","function CRandomTask:active_task(")..
     part("function CRandomTask:register_target","function CRandomTask:stats"),"@tasks"))()
@@ -98,6 +101,60 @@ end
 T:unregister_target(camp)
 assert(#T.task_info.defend_lager.target_objects==0 and #T.task_info.eliminate_lager.target_objects==0)
 print("PASS task registration, delayed assignment, missing giver, ID reuse, camp and trader")
+-- Run the actual save/load callbacks between removal and the next task tick.
+game={get_game_time=function() return 27 end}
+utils.w_CTime=function(p,v) p:w_s32(v or -1) end
+utils.r_CTime=function(p) local v=p:r_s32() if v~=-1 then return v end end
+local function cycle()
+    local p={s="",i=1}
+    for k,fmt in pairs{u8="B",s32="<i4",stringZ="z"} do
+        p["w_"..k]=function(self,v) self.s=self.s..string.pack(fmt,v) end
+        p["r_"..k]=function(self) local v;v,self.i=string.unpack(fmt,self.s,self.i);return v end
+    end
+    function p:w_bool(v) self:w_u8(v and 1 or 0) end
+    function p:r_bool() return self:r_u8()==1 end
+    T:save(p)
+    p:w_u8(173)
+    T.active_task_by_type={}
+    for _,v in pairs(T.task_info) do v.status=nil;v.selected_target=nil end
+    T:load(p)
+    assert(p:r_u8()==173 and p.i==#p.s+1)
+end
+local id=d.selected_target
+assert(not T:task_fail(d.type,0) and not T:task_complete(d.type,1))
+objects[id].alive=function() return false end
+T:unregister_target(objects[id])
+objects[id]=nil
+cycle()
+assert(d.status=="completed" and T:task_complete(d.type,1) and not T:task_fail(d.type,0))
+assert(not T:task_complete(d.type,0)) -- reward still required
+d.status="rewarded"
+assert(T:task_complete(d.type,0))
+for _,case in ipairs{"missing","other_profile","item","removed_alive"} do
+    d.status="selected"
+    objects[id]=nil
+    if case=="other_profile" then
+        local reused=register(id,"npc")
+        reused.profile_name=function() return "someone_else" end
+        reused.alive=function() return false end
+    elseif case=="item" then register(id,"item")
+    elseif case=="removed_alive" then
+        T:unregister_target(register(id,"npc"))
+        register(id,"npc").alive=function() return false end
+    end
+    cycle()
+    assert(not T:task_complete(d.type,1) and T:task_fail(d.type,0) and d.status=="failed",case)
+end
+local campTask=T.task_info.eliminate_lager
+T.active_task_by_type.eliminate_lager="eliminate_lager"
+campTask.status="selected"
+campTask.selected_target=camp.id
+campTask.parent="trader"
+camp.gulag=nil
+assert(not T:task_fail(campTask.type,0) and not T:task_complete(campTask.type,1))
+camp.gulag={get_population_comed=function() return 0 end}
+assert(T:task_complete(campTask.type,1))
+print("PASS active NPC removal, reused IDs, reward gating, 5 save cycles and camp startup")
 car_binder={box_id=23}
 assert(load(file("bind_car.lua"):match("(function car_binder:BagazhnikDeath%(%)[:%s].-\nend)")))()
 local box={items={}}

@@ -460,6 +460,18 @@ function CRandomTask:action_refuse_task(actor, npc, p1, p2)
 	end
 end
 --' Проверяем, не выполнен ли таск
+-- A numeric ID can be recycled after A-Life releases the target.
+-- Only the registered profile or the original camp can satisfy an objective.
+local function active_target(desc)
+    local obj = desc.selected_target and alife():object(desc.selected_target)
+    if not obj then return end
+    if desc.type == "kill_stalker" then
+        if IsStalker(obj) and obj:profile_name() == desc.target then return obj end
+    elseif obj:clsid() == clsid.smart_terrain and obj:name() == desc.target then
+        return obj
+    end
+end
+
 function CRandomTask:task_complete(p1, p2)
 	if db.actor == nil then
 		return false
@@ -486,15 +498,17 @@ function CRandomTask:task_complete(p1, p2)
 	end
 
 	if p2 == 1 then
-		if string.find(p1, "eliminate_lager") ~= nil then
-			local oo = alife():object(sel_task.selected_target)
-			if oo and oo.gulag:get_population_comed() == 0 then
+        if sel_task.status == "completed" then return true end
+        if sel_task.status ~= "selected" then return false end
+        if string.find(p1, "eliminate_lager") ~= nil then
+            local oo = active_target(sel_task)
+            if oo and oo.gulag and oo.gulag:get_population_comed() == 0 then
 				self.task_info[self.active_task_by_type[p1]].status = "completed"
 				return true
 			end
 		elseif string.find(p1, "defend_lager") ~= nil then
 			--' Квест выполнен потому что рейд прекратился
-			local smart_terrain = sel_task.selected_target and alife():object(sel_task.selected_target)
+			local smart_terrain = active_target(sel_task)
 			if smart_terrain and not sel_task.defend_target then
 				sel_task.defend_target = read_defend_target(smart_terrain)
 			end
@@ -503,18 +517,8 @@ function CRandomTask:task_complete(p1, p2)
 				return true
 			end
 		elseif string.find(p1, "kill_stalker") ~= nil then
-			local oo = alife():object(sel_task.selected_target)
-
-			--' Проверка бага
-			if oo == nil then
-				printf("selected_target = %s", tostring(sel_task.selected_target))
-				abort("OBJ = nil for task %s", tostring(self.active_task_by_type[p1]))
-			elseif oo.alive == nil then	
-				printf("OBJ.ALIVE = nil for task %s", tostring(self.active_task_by_type[p1]))
-				abort("OBJ.NAME = %s", obj:name())				
-			end		
-
-			if oo and oo:alive() == false then
+			local oo = active_target(sel_task)
+			if oo and not oo:alive() then
 				self.task_info[self.active_task_by_type[p1]].status = "completed"
 				return true
 			end
@@ -559,12 +563,20 @@ function CRandomTask:task_fail(p1, p2)
 			return true		
 		end
 
-		if sel_task.status == "refused" or sel_task.status == "failed" then
+		-- The root objective is checked in the running game, after registry load.
+        -- A missing target is not evidence of a kill. Use normal failure handling.
+        if sel_task.status == "selected" and (sel_task.type == "kill_stalker" or
+           sel_task.type == "eliminate_lager" or sel_task.type == "defend_lager") and
+           not active_target(sel_task) then
+            printf("[olr] Lost target %s for task %s", tostring(sel_task.selected_target), p1)
+            sel_task.status = "failed"
+        end
+        if sel_task.status == "refused" or sel_task.status == "failed" then
 			self.task_info[self.active_task_by_type[p1]].last_task_time = game.get_game_time()
 			return true
 		end
 		if string.find(p1, "defend_lager") ~= nil then
-			local smart_terrain = sel_task.selected_target and alife():object(sel_task.selected_target)
+			local smart_terrain = active_target(sel_task)
 			if smart_terrain and smart_terrain.gulag and smart_terrain.gulag:get_population_comed() == 0 then
 				self.task_info[self.active_task_by_type[p1]].status = "failed"
 				self.task_info[self.active_task_by_type[p1]].last_task_time = game.get_game_time()
@@ -911,6 +923,19 @@ end
 
 function CRandomTask:unregister_target(obj)
     if IsStalker(obj) then
+        -- The callback runs before the server removes this object. Retain
+        -- the observed kill even if the corpse disappears between task ticks.
+        for _,key in pairs(self.active_task_by_type) do
+            local desc = self.task_info[key]
+            if desc.type == "kill_stalker" and desc.status == "selected" and
+               desc.selected_target == obj.id then
+                if obj:profile_name() == desc.target and not obj:alive() then
+                    desc.status = "completed"
+                else
+                    desc.status = "failed"
+                end
+            end
+        end
         remove_registered_target(self,"kill_stalker",obj.id)
     elseif obj:clsid() == clsid.smart_terrain then
         remove_registered_target(self,"eliminate_lager",obj.id)
