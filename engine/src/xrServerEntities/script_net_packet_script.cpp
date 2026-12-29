@@ -91,8 +91,7 @@ void CScriptNetPacket::script_register(lua_State* luaState)
             //			.def("r",				&NET_Packet::r				)
             .def("r_seek", &NET_Packet::r_seek)
             .def("r_tell", &NET_Packet::r_tell)
-            // XXX: used as r_vec3(vec) -- remove pure_out_value?
-            .def("r_vec3", (void (NET_Packet::*)(Fvector&))(&NET_Packet::r_vec3), pure_out_value<2>())
+            .def("r_vec3", &readScalar<Fvector, &NET_Packet::r_vec3>)
             .def("r_bool", +[](NET_Packet* self, lua_State* L)
             {
                 PacketLuaRead scope(L);
@@ -127,9 +126,17 @@ void CScriptNetPacket::script_register(lua_State* luaState)
             .def("r_stringZ", +[](NET_Packet* self, lua_State* L)
             {
                 PacketLuaRead scope(L);
-                shared_str temp;
-                self->r_stringZ(temp);
-                return (temp.c_str());
+                // Never expose a pointer into an unreferenced shared_str to
+                // luabind. Reuse the bounded scan and own the result until push.
+                if (self->inistream)
+                {
+                    xr_string text;
+                    self->r_stringZ(text);
+                    return luabind::string(text.data(), text.size());
+                }
+                const auto start = self->r_tell();
+                self->skip_stringZ();
+                return luabind::string(reinterpret_cast<pcstr>(self->B.data + start), self->r_tell() - start - 1);
             })
             .def("r_matrix", &NET_Packet::r_matrix)
             .def("r_clientID", +[](NET_Packet* self, lua_State* L)

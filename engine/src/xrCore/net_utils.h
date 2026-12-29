@@ -249,7 +249,13 @@ public:
     void r_dir(Fvector& A);
 
     void r_sdir(Fvector& A);
-    void r_stringZ(pstr S);
+    // Keep the array bound at the call site. A dynamic destination must
+    // provide its actual capacity to r_stringZ_s instead of decaying to pstr.
+    template <u32 size>
+    inline void r_stringZ(char (&dest)[size])
+    {
+        r_stringZ_s(dest, size);
+    }
     void r_stringZ(xr_string& dest);
     void r_stringZ(shared_str& dest);
 

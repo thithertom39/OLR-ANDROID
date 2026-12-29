@@ -447,18 +447,6 @@ void NET_Packet::r_sdir(Fvector& A)
     A.mul(s);
 }
 
-void NET_Packet::r_stringZ(pstr S)
-{
-    if (!inistream)
-    {
-        r(S, packet_string_bytes(*this));
-    }
-    else
-    {
-        inistream->r_string(S, 4096); //???
-    }
-}
-
 void NET_Packet::r_stringZ(xr_string& dest)
 {
     if (!inistream)

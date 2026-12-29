@@ -49,9 +49,9 @@ void CScriptReader::script_register(lua_State* luaState)
             .def("r_sdir", &IReader::r_sdir)
             .def("r_stringZ", +[](IReader* self)
             {
-                shared_str temp; // XXX: will the string be saved in shared memory?
-                self->r_stringZ(temp);
-                return temp.c_str();
+                const auto start = self->tell();
+                self->skip_stringZ();
+                return luabind::string(static_cast<pcstr>(self->begin()) + start, self->tell() - start - 1);
             })
             .def("r_elapsed", &IReader::elapsed)
             .def("r_advance", &IReader::advance)

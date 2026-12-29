@@ -55,7 +55,7 @@ code += part('xrCore/PacketReadScope.h','class PacketReadScope')
 code += part(core,'#include "PacketTrace.h"', 'void NET_Packet::w_float_q16')
 code += part(core,'void NET_Packet::w_chunk_open8','Fvector NET_Packet::r_vec3()')
 code += part(core,'float NET_Packet::r_float()', 'void NET_Packet::r_float_q16(float&')
-code += part(core,'void NET_Packet::r_stringZ(pstr','void NET_Packet::r_stringZ(xr_string')
+code += part(core,'void NET_Packet::skip_stringZ()', 'void NET_Packet::r_matrix')
 code += part(core,'void NET_Packet::r_stringZ_s(pstr')
 code += part('xrGame/SavePacket.h','inline void readSavePacket')
 code += 'enum { M_UPDATE, M_SPAWN, M_EVENT, M_MOVE_PLAYERS, M_STATISTIC_UPDATE, M_FILE_TRANSFER, M_GAMEMESSAGE }; int g_dwEventDelay=0;\n'
@@ -116,6 +116,12 @@ int main(int argc, char** argv) {
     char dst[3];reject([&]{p.r_stringZ_s(dst,2);});
     p.r_stringZ_s(dst);assert(!strcmp(dst,"ab") && p.r_eof());
     p.construct("ab",2);reject([&]{p.r_stringZ_s(dst);});
+    struct { char dst[3]; char guard[4]; } out={{'x','y','z'}, "end"};
+    p.construct("abc",4);reject([&]{p.r_stringZ(out.dst);});
+    assert(p.r_tell()==0 && !memcmp(out.dst,"xyz",3) && !strcmp(out.guard,"end"));
+    p.construct("ab",3); p.r_stringZ(out.dst); assert(p.r_eof() && !strcmp(out.dst,"ab"));
+    p.construct("",1); p.r_stringZ(out.dst); assert(p.r_eof() && !out.dst[0]);
+    p.construct("ab",2);reject([&]{p.r_stringZ(out.dst);});
     p.r_seek(2);reject([&]{p.r_seek(3);});reject([&]{p.r_advance(~0u);});
     reject([&]{p.w_seek(~0u,dst,1);});
     reject([&]{p.construct(dst,~0u);});
