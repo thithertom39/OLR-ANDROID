@@ -779,7 +779,10 @@ void CWeaponMagazinedWGrenade::save(NET_Packet& output_packet)
 {
     inherited::save(output_packet);
     save_data(m_bGrenadeMode, output_packet);
-    save_data(m_magazine2.size(), output_packet);
+    // The loader and the original 32-bit game use a u32. save_data(size_t)
+    // used to append four extra bytes on ARM64 before any script data.
+    CHECK_OR_EXIT(m_magazine2.size() <= u16(-1), "Secondary magazine exceeds ammo counter");
+    output_packet.w_u32(static_cast<u32>(m_magazine2.size()));
 }
 
 void CWeaponMagazinedWGrenade::load(IReader& input_packet)
@@ -790,9 +793,20 @@ void CWeaponMagazinedWGrenade::load(IReader& input_packet)
     if (b != m_bGrenadeMode)
         SwitchMode();
 
-    u32 sz = 0;
-    load_data(sz, input_packet);
-
+    // In unbound AK74/Groza records this is the last field. Older ARM64
+    // saves have an eight-byte count. Never consume a following binder field.
+    const bool legacyWide = !GetScriptBinderObject() && input_packet.elapsed() == sizeof(u64);
+    const u32 sz = input_packet.r_u32();
+    if (legacyWide)
+    {
+        const u32 high = input_packet.r_u32();
+        CHECK_OR_EXIT(high == 0, "Invalid legacy secondary magazine size");
+    }
+    // The secondary magazine becomes the active u16 ammo count on switch.
+    CHECK_OR_EXIT(sz <= u16(-1), "Invalid secondary magazine size");
+    if (sz <= m_magazine2.size())
+        return;
+    CHECK_OR_EXIT(m_ammoType2 < m_ammoTypes2.size(), "Invalid secondary ammo type");
     CCartridge l_cartridge;
     l_cartridge.Load(m_ammoTypes2[m_ammoType2].c_str(), m_ammoType2);
 
