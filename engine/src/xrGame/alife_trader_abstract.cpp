@@ -216,10 +216,11 @@ void CSE_ALifeTraderAbstract::add_online(const bool& update_registries)
 void add_offline_impl(
     CSE_ALifeDynamicObject* object, const xr_vector<ALife::_OBJECT_ID>& saved_children, const bool& update_registries)
 {
-    for (u32 i = 0, n = saved_children.size(); i < n; ++i)
+    // Releasing a child does not erase its ID from the saved snapshot.
+    for (const auto childId : saved_children)
     {
         CSE_ALifeDynamicObject* child =
-            smart_cast<CSE_ALifeDynamicObject*>(ai().alife().objects().object(saved_children[i], true));
+            smart_cast<CSE_ALifeDynamicObject*>(ai().alife().objects().object(childId, true));
         R_ASSERT(child);
         child->m_bOnline = false;
 
@@ -240,8 +241,6 @@ void add_offline_impl(
         if (!child->can_save())
         {
             object->alife().release(child);
-            --i;
-            --n;
             continue;
         }
 

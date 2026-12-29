@@ -319,13 +319,71 @@ function CRandomTask:have_completed_job(actor, npc)
 	return false
 end
 --' Выдача квеста игроку
-function CRandomTask:action_give_task(actor, npc, p1, p2)
-	local task = CGameTask()
-	
-	printf("p1 = %s p2 = %s", tostring(p1), tostring(p2))
+-- Registered IDs can disappear or be reused between the offer and acceptance.
+-- Do not permanently discard an item just because it is currently in a shop.
+local function eligible_target(desc, id)
+    local obj = alife():object(id)
+    if not obj then return false end
+    if desc.type == "kill_stalker" then
+        return IsStalker(obj) and obj:alive() and obj:profile_name() == desc.target
+    end
+    if desc.type == "eliminate_lager" or desc.type == "defend_lager" then
+        if obj:clsid() ~= clsid.smart_terrain or obj:name() ~= desc.target then return false end
+        if desc.type == "eliminate_lager" then
+            return obj.gulag and obj.gulag:get_population_comed() > 0
+        end
+        local target = read_defend_target(obj)
+        return target and xr_gulag.getGulagState(target) == 1
+    end
+    if obj:section_name() ~= desc.target then return false end
+    if obj.parent_id ~= nil and obj.parent_id ~= 65535 then
+        for story_id in pairs(parent_by_story) do
+            local parent = alife():story_object(story_id)
+            if parent and obj.parent_id == parent.id then return false end
+        end
+    end
+    return true
+end
 
-	local task_desc = self.task_info[self.task_id_by_yes_phrase_id[p2]]
-	
+local function needs_target(desc)
+    return desc.type == "kill_stalker" or desc.type == "find_item" or
+           desc.type == "eliminate_lager" or desc.type == "defend_lager"
+end
+
+local function available_targets(desc, collect)
+    if not needs_target(desc) then
+        return desc.target_objects
+    end
+    local result
+    if desc.target_objects then
+        for _,id in ipairs(desc.target_objects) do
+            if eligible_target(desc,id) then
+                if not collect then return true end
+                result = result or {}
+                table.insert(result,id)
+            end
+        end
+    end
+    return result
+end
+
+function CRandomTask:action_give_task(actor, npc, p1, p2)
+    local task_desc = self.task_info[self.task_id_by_yes_phrase_id[p2]]
+    local parent_id = story_by_parent[task_desc.parent]
+    local parent = task_desc.need_return and parent_id and alife():story_object(parent_id)
+    if task_desc.need_return and (not parent or (parent.alive and not parent:alive())) then
+        task_desc.enabled_props = false
+        return false
+    end
+    local targets = available_targets(task_desc,true)
+    if (targets and #targets == 0) or
+       (not targets and needs_target(task_desc)) then
+        task_desc.enabled_props = false
+        printf("[olr] Task %s no longer has an available target", tostring(p2))
+        return false
+    end
+    local task = CGameTask()
+
 	task:load(task_desc.complex_type)
 	task:set_title(task_desc.type)
 
@@ -335,11 +393,8 @@ function CRandomTask:action_give_task(actor, npc, p1, p2)
 	local objective = SGameTaskObjective(task,1)
 	objective:set_description(task_desc.name)
 	--' Выбираем текущую цель квеста
-	if task_desc.target_objects ~= nil then
-		self.task_info[self.task_id_by_yes_phrase_id[p2]].selected_target = task_desc.target_objects[math.random(table.getn(task_desc.target_objects))]
-		printf("TARGET DEBUG INFO")
-		printf("selected = %s", tostring(self.task_info[self.task_id_by_yes_phrase_id[p2]].selected_target))
-		print_table(task_desc.target_objects)
+	if targets then
+		task_desc.selected_target = targets[math.random(#targets)]
 	end
 
 	if task_desc.type == "eliminate_lager" then
@@ -372,7 +427,7 @@ function CRandomTask:action_give_task(actor, npc, p1, p2)
 
 		objective:set_map_hint(return_task_by_type[task_desc.type])
 		objective:set_map_location("blue_location")
-		objective:set_object_id(alife():story_object(tonumber(story_by_parent[task_desc.parent])).id)
+		objective:set_object_id(parent.id)
 		task:add_objective(objective)
 	end
 
@@ -622,88 +677,9 @@ function CRandomTask:check_task_props(task_id)
 	end
 
 	--' проверка по таргету
-	if self.task_info[task_id].type == "eliminate_lager" then
-		if self.task_info[task_id].target_objects == nil then
-			self.task_info[task_id].enabled_props = false
-			return
-		end
-		for k,v in pairs(self.task_info[task_id].target_objects) do
-			local gulag = alife():object(v).gulag
-			if gulag:get_population_comed() > 0 then
-				self.task_info[task_id].enabled_props = true
-				return 
-			end
-		end
-		self.task_info[task_id].enabled_props = false
+	if needs_target(self.task_info[task_id]) then
+		self.task_info[task_id].enabled_props = available_targets(self.task_info[task_id],false) == true
 		return
-	elseif self.task_info[task_id].type == "defend_lager" then
-		if self.task_info[task_id].target_objects == nil then
-			self.task_info[task_id].enabled_props = false
-			return
-		end
-		for k,v in pairs(self.task_info[task_id].target_objects) do
-			local defend_object = alife():object(v)
-			local sm_ini = defend_object:spawn_ini()
-			local defend_target = utils.cfg_get_number(sm_ini, "random_task", "defend_target", nil, true)
-			if xr_gulag.getGulagState(defend_target) == 1 then
-				self.task_info[task_id].enabled_props = true
-				return
-			end
-		end
-		self.task_info[task_id].enabled_props = false
-		return
-	elseif self.task_info[task_id].type == "kill_stalker" then
-		if self.task_info[task_id].target_objects == nil then
-			self.task_info[task_id].enabled_props = false
-			return
-		end
-		for k,v in pairs(self.task_info[task_id].target_objects) do
-			local obj = alife():object(v)
-		
-			--' Проверка бага
-			if obj ~= nil and obj.alive == nil then	
-				printf("OBJ.ALIVE = nil for task %s", task_id)
-				print_table(self.task_info[task_id].target_objects)
-				abort("OBJ.NAME = %s", obj:name())				
-			end			
-
-			if obj ~= nil and
-			   obj:alive() == true 
-			then
-				self.task_info[task_id].enabled_props = true
-				return
-			else
-				table.remove(self.task_info[task_id].target_objects, k)
-			end
-		end
-		self.task_info[task_id].enabled_props = false
-		return
-	elseif self.task_info[task_id].type == "find_item" then
-		if self.task_info[task_id].target_objects == nil or table.getn(self.task_info[task_id].target_objects) == 0 then
-			self.task_info[task_id].enabled_props = false
-			return
-		end
-		for k,v in pairs(self.task_info[task_id].target_objects) do
-			local obj = alife():object(v)
-			if obj ~= nil then
-				--' Нужно игнорировать предметы, которые находяться у вендоров.
-				if obj.parent_id ~= nil then
-					for kk,vv in pairs(parent_by_story) do
-						local parent = alife():story_object(kk)
-						if parent ~= nil and obj.parent_id == parent.id then
-							--' Игнорим предмет
-							self.task_info[task_id].enabled_props = false
-							return							
-						end
-					end
-				end
-
-				self.task_info[task_id].enabled_props = true
-				return
-			end	
-			self.task_info[task_id].enabled_props = false
-			return
-		end
 	else
 		self.task_info[task_id].enabled_props = true
 		return		
@@ -902,8 +878,6 @@ function CRandomTask:register_target(obj)
 		for k,v in pairs(self.task_id_by_type["defend_lager"]) do
 			if obj:name() == self.task_info[v].target then
 				--' Проверка что в кастом дате указано от кого защищать
-				local sm_ini = obj:spawn_ini()
-				local defend_target = utils.cfg_get_number(sm_ini, "random_task", "defend_target", nil, true)
 				if self.task_info[v].target_objects == nil then
 					self.task_info[v].target_objects = {}
 				end
@@ -924,31 +898,26 @@ function CRandomTask:register_target(obj)
 	end
 end
 --' ОТРегистрация целей для квестов.
+local function remove_registered_target(self,kind,id)
+    for _,task_id in pairs(self.task_id_by_type[kind]) do
+        local ids = self.task_info[task_id].target_objects
+        if ids then
+            for i=#ids,1,-1 do
+                if ids[i] == id then table.remove(ids,i) end
+            end
+        end
+    end
+end
+
 function CRandomTask:unregister_target(obj)
-	if IsStalker(obj) then
-		--' Возможно регистрируется цель для квеста "убить сталкера"
-		for k,v in pairs(self.task_id_by_type["kill_stalker"]) do	
-			if self.task_info[v].target_objects ~= nil then
-				for kk,vv in pairs(self.task_info[v].target_objects) do
-					if vv == obj.id then
-						table.remove(self.task_info[v].target_objects, vv)
-					end
-				end			
-			end
-		end
-	elseif obj:clsid() == clsid.smart_terrain then
-	else
-		--' Возможно регистрируется цель для квеста "найти предмет"
-		for k,v in pairs(self.task_id_by_type["find_item"]) do
-			if self.task_info[v].target_objects ~= nil then
-				for kk,vv in pairs(self.task_info[v].target_objects) do
-					if vv == obj.id then
-						table.remove(self.task_info[v].target_objects, vv)
-					end
-				end			
-			end
-		end
-	end
+    if IsStalker(obj) then
+        remove_registered_target(self,"kill_stalker",obj.id)
+    elseif obj:clsid() == clsid.smart_terrain then
+        remove_registered_target(self,"eliminate_lager",obj.id)
+        remove_registered_target(self,"defend_lager",obj.id)
+    else
+        remove_registered_target(self,"find_item",obj.id)
+    end
 end
 function CRandomTask:stats(obj)
 	printf("### TASK STATISTIC ###")
