@@ -404,11 +404,20 @@ void CScriptGameObject::UnloadMagazine()
 void CScriptGameObject::DropItem(CScriptGameObject* pItem)
 {
     CInventoryOwner* owner = smart_cast<CInventoryOwner*>(&object());
-    CInventoryItem* item = smart_cast<CInventoryItem*>(&pItem->object());
-    if (!owner || !item)
+    CInventoryItem* item = pItem ? smart_cast<CInventoryItem*>(&pItem->object()) : nullptr;
+    bool validOwner = owner != nullptr;
+#ifdef XR_PLATFORM_ANDROID
+    if (!owner && item)
+    {
+        const auto* box = smart_cast<CInventoryBox*>(&object());
+        validOwner = box && pItem->object().H_Parent() == box &&
+            std::find(box->m_items.begin(), box->m_items.end(), pItem->object().ID()) != box->m_items.end();
+    }
+#endif
+    if (!validOwner || !item)
     {
         GEnv.ScriptEngine->script_log(
-            LuaMessageType::Error, "CScriptGameObject::DropItem non-CInventoryOwner object !!!");
+            LuaMessageType::Error, "CScriptGameObject::DropItem invalid owner or item");
         return;
     }
 

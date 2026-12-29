@@ -1365,6 +1365,7 @@ public class LauncherActivity extends AppCompatActivity {
                 }
                 for (String name : new String[]{"frame_trace.log", "frame_trace.log.bkp",
                         "olr_packet_fault.log", "olr_packet_fault.log.bkp", "olr_packet_fault.tmp",
+                        "olr_lua_fault.log", "olr_lua_fault.log.bkp",
                         "fsgame.ltx", "openxray_session.marker", "openxray_session.marker.bkp"}) {
                     addToZip(zos, new File(logDir, name), name, inventory, copyBuffer);
                 }

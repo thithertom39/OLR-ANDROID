@@ -77,6 +77,16 @@ void CSE_ALifeItemWeapon::script_register(lua_State* luaState)
                 value("eAddonDisabled", int(CSE_ALifeItemWeapon::EWeaponAddonStatus::eAddonDisabled)),
                 value("eAddonPermanent", int(CSE_ALifeItemWeapon::EWeaponAddonStatus::eAddonPermanent))
             ]
+#ifdef XR_PLATFORM_ANDROID
+            .def("olr_restore_condition", +[](CSE_ALifeItemWeapon* item, float condition) { item->m_fCondition = condition; })
+            .def("olr_addon_flags", +[](CSE_ALifeItemWeapon* item) { return item->m_addon_flags.get(); })
+            .def("olr_weapon_layout", +[](CSE_ALifeItemWeapon* item) -> pcstr
+            {
+                if (smart_cast<CSE_ALifeItemWeaponMagazinedWGL*>(item))
+                    return "wgl";
+                return smart_cast<CSE_ALifeItemWeaponMagazined*>(item) ? "mag" : "base";
+            })
+#endif
             .def("clone_addons", &CSE_ALifeItemWeapon::clone_addons)
             .def("set_ammo_elapsed", &CSE_ALifeItemWeapon::set_ammo_elapsed)
             .def("get_ammo_elapsed", &CSE_ALifeItemWeapon::get_ammo_elapsed)

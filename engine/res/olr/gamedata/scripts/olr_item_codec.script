@@ -1,0 +1,160 @@
+-- Only for fresh server STATE_Write / UPDATE_Write pairs, never raw old saves.
+local function bytes(p,n)
+    assert(n>=0 and n<=p:r_elapsed(), "Invalid OLR item field length")
+    local out={}
+    for i=1,n do out[i]=p:r_u8() end
+    return out
+end
+
+local function put(p,data)
+    for i=1,#data do p:w_u8(data[i]) end
+end
+
+-- Shared field lists keep both directions in lockstep.
+local weapon={"ammo_current","ammo_elapsed","weapon_state","addon_flags","ammo_type","olr_grenades"}
+local update={"updcondition","updweapon_flags","updammo_elapsed","updaddon_flags","updammo_type","updweapon_state","updweapon_zoom"}
+local word={ammo_current=true,ammo_elapsed=true,updammo_elapsed=true}
+
+-- Some STATE and UPDATE fields refer to the same native member. If only
+-- STATE changed, its update mirror must not silently undo that change.
+-- An explicitly edited UPDATE retains the original last-writer precedence.
+local mirrored={"ammo_elapsed","addon_flags","ammo_type","weapon_state","ammo_left"}
+local function update_value(t,key)
+    local old=t.olr_original
+    if old and old[key]~=nil and t[key]==old[key] then
+        local state=key:sub(4)
+        if t[state]~=old[state] then return t[state] end
+    end
+    return t[key]
+end
+
+local function fields(t,p,list,writing)
+    for _,key in ipairs(list) do
+        if writing then
+            local value=list==update and update_value(t,key) or t[key]
+            if word[key] then p:w_u16(value) else p:w_u8(value) end
+        else
+            if word[key] then t[key]=p:r_u16() else t[key]=p:r_u8() end
+        end
+    end
+end
+
+local function read_physics(t,p,vector)
+    local header=p:r_u8()
+    t.updnum_items=header
+    t.olr_header=header
+    if header==0 then return end
+    t.olr_force_torque=bytes(p,24)
+    if vector then
+        t.updpos=p:r_vec3()
+    else
+        t.updpos={x=p:r_float(),y=p:r_float(),z=p:r_float()}
+    end
+    -- Quaternion, optional velocities (null bits 6 and 7), freeze flag.
+    local n=17
+    if header%128<64 then n=n+12 end
+    if header<128 then n=n+12 end
+    t.olr_motion=bytes(p,n)
+end
+
+local function write_physics(t,p,vector)
+    assert(t.updnum_items==t.olr_header,"Cannot change physics layout in an item editor")
+    p:w_u8(t.updnum_items)
+    if t.updnum_items==0 then return end
+    put(p,t.olr_force_torque)
+    if vector then
+        p:w_vec3(t.updpos)
+    else
+        p:w_float(t.updpos.x)
+        p:w_float(t.updpos.y)
+        p:w_float(t.updpos.z)
+    end
+    put(p,t.olr_motion)
+end
+
+function read(obj,kind,full,vector)
+    local t={}
+    local s=net_packet()
+    obj:STATE_Write(s)
+    s:r_seek(0)
+    amk.parse_object_packet(t,s)
+    amk.parse_visual_packet(t,s)
+    t.condition=s:r_float()
+    -- Retain the serialized upgrade list, including the u32 count.
+    local start=s:r_tell()
+    local count=s:r_u32()
+    assert(count>=0 and count<=s:r_elapsed(),"Invalid OLR upgrade count")
+    for i=1,count do s:r_stringZ() end
+    local length=s:r_tell()-start
+    s:r_seek(start)
+    t.olr_upgrades=bytes(s,length)
+    if kind=="weapon" then
+        t.olr_layout=obj:olr_weapon_layout()
+        fields(t,s,weapon,false)
+    elseif kind=="ammo" then
+        t.ammo_left=s:r_u16()
+    end
+    t.olr_extra=bytes(s,s:r_elapsed())
+    if not full then return t end
+    local u=net_packet()
+    obj:UPDATE_Write(u)
+    u:r_seek(0)
+    if t.olr_layout=="wgl" then t.updgrenade_mode=u:r_u8() end
+    read_physics(t,u,vector)
+    if kind=="ammo" then
+        t.updammo_left=u:r_u16()
+    elseif kind=="weapon" then
+        fields(t,u,update,false)
+        if t.olr_layout~="base" then t.updcurrent_fire_mode=u:r_u8() end
+    end
+    if kind=="ammo" or kind=="weapon" then
+        t.olr_original={condition8=t.updcondition}
+        for _,key in ipairs(mirrored) do
+            t.olr_original[key]=t[key]
+            t.olr_original["upd"..key]=t["upd"..key]
+        end
+    end
+    -- Includes per-shell IDs and any subclass extension.
+    t.olr_update_extra=bytes(u,u:r_elapsed())
+    return t
+end
+
+function write(t,obj,kind,full,vector)
+    local s=net_packet()
+    amk.fill_object_packet(t,s)
+    amk.fill_visual_packet(t,s)
+    s:w_float(t.condition)
+    put(s,t.olr_upgrades)
+    if kind=="weapon" then
+        assert(obj:olr_weapon_layout()==t.olr_layout,"Incompatible OLR weapon layout")
+        fields(t,s,weapon,true)
+    elseif kind=="ammo" then
+        s:w_u16(t.ammo_left)
+    end
+    put(s,t.olr_extra)
+    local u
+    if full then
+        u=net_packet()
+        if t.olr_layout=="wgl" then u:w_u8(t.updgrenade_mode) end
+        write_physics(t,u,vector)
+        if kind=="ammo" then
+            u:w_u16(update_value(t,"updammo_left"))
+        elseif kind=="weapon" then
+            fields(t,u,update,true)
+            if t.olr_layout~="base" then u:w_u8(t.updcurrent_fire_mode) end
+        end
+        put(u,t.olr_update_extra)
+        u:r_seek(0)
+    end
+    s:r_seek(0)
+    obj:STATE_Read(s,s:w_tell())
+    if full then
+        obj:UPDATE_Read(u)
+        -- UPDATE stores condition as q8. Keep STATE's f32 precision unless
+        -- a script explicitly changed the quantized value.
+        if kind=="weapon" and t.updcondition==t.olr_original.condition8 then
+            obj:olr_restore_condition(t.condition)
+        end
+    end
+    return true
+end

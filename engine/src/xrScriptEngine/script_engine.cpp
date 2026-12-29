@@ -34,6 +34,8 @@
 #include <string_view>
 #ifdef XR_PLATFORM_ANDROID
 #include "olr_state_packets.hpp"
+#include "olr_item_editors.hpp"
+#include "olr_lua_fault.hpp"
 #endif
 
 Flags32 g_LuaDebug;
@@ -545,6 +547,19 @@ static xr_string patch_olr_car_menu(std::string_view source)
         result.replace(call, flag + mark.size() - call, assignment);
         pos = call + assignment.size();
     }
+    // Legacy bind_car used two methods absent from this engine. Take a
+    // snapshot before emitting any ownership events. Preserve iteration
+    // order, quest exemptions, damage and the original probability rolls.
+    const auto death = result.find("function car_binder:BagazhnikDeath()");
+    const auto loop = result.find("for n = 0, (box:inv_box_count() - 1) do", death);
+    const xr_string lookup = "local item = box:object_from_inv_box(n)";
+    const auto at = result.find(lookup, loop);
+    if (death != result.npos && loop != result.npos && at != result.npos &&
+        at < result.find("\nend", death) &&
+        result.find_first_not_of(" \t\r\n", loop + sizeof("for n = 0, (box:inv_box_count() - 1) do") - 1) == at)
+        result.replace(loop, at + lookup.size() - loop,
+            "local items = {} box:iterate_inventory_box(function(list,it) table.insert(list,it) return false end, items)\n"
+            "\t\tfor _,item in ipairs(items) do");
     result.replace(result.find(shown.data()), shown.size(), "db.actor:is_inventory_box_open(self.box_id)");
     result.replace(result.find(hidden.data()), hidden.size(), "not db.actor:is_inventory_box_open(self.box_id)");
     return result;
@@ -614,10 +629,17 @@ bool CScriptEngine::do_file(LPCSTR caScriptName, LPCSTR caNameSpaceName)
     strconcat(sizeof(l_caLuaFileName), l_caLuaFileName, "@", caScriptName);
     std::string_view source(static_cast<LPCSTR>(l_tpFileReader->pointer()), l_tpFileReader->length());
 #ifdef XR_PLATFORM_ANDROID
+    xr_string itemEditors;
     xr_string creaturePackets;
     xr_string patched;
     if (caNameSpaceName && strstr(Core.Params, "-olr"))
     {
+        itemEditors = patch_olr_item_editors(source, caNameSpaceName);
+        if (!itemEditors.empty())
+        {
+            source = std::string_view(itemEditors.data(), itemEditors.size());
+            Msg("* [olr] Matched native item editors in %s", caNameSpaceName);
+        }
         creaturePackets = patch_olr_creature_packets(source, caNameSpaceName);
         if (!creaturePackets.empty())
         {
@@ -854,6 +876,10 @@ bool CScriptEngine::print_output(lua_State* L, pcstr caScriptFileName, int error
     CScriptEngine* scriptEngine = GetInstance(L);
     VERIFY(scriptEngine);
 
+#ifdef XR_PLATFORM_ANDROID
+    if (errorCode && errorCode != LUA_YIELD && Core.Params && strstr(Core.Params, "-olr"))
+        logOlrLuaFault(L, errorCode, caScriptFileName);
+#endif
     if (caErrorText)
     {
         const auto [logHeader, luaLogHeader] = get_message_headers(LuaMessageType::Error);
