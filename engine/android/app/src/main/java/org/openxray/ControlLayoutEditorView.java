@@ -18,6 +18,9 @@ import java.util.Map;
 public class ControlLayoutEditorView extends View {
 
     private TouchLayoutConfig.LayoutData mLayout;
+    private final TouchControlGraphics mControlGraphics;
+    private final boolean mShowDetector;
+    private final float mPreviewScale;
 
     private final Paint mGridPaint;
     private final Paint mJoyBasePaint;
@@ -44,6 +47,14 @@ public class ControlLayoutEditorView extends View {
 
     public ControlLayoutEditorView(Context context, AttributeSet attrs) {
         super(context, attrs);
+        mControlGraphics = new TouchControlGraphics(context);
+        android.content.SharedPreferences launcherPrefs = context.getSharedPreferences(
+                "openxray_launcher_prefs", Context.MODE_PRIVATE);
+        String gameMode = launcherPrefs.getString("game_mode", "soc");
+        // Runtime shows the detector only in Clear Sky and Call of Pripyat.
+        mShowDetector = "cs".equals(gameMode) || "cop".equals(gameMode);
+        mPreviewScale = Math.max(0.6f, Math.min(2.0f,
+                launcherPrefs.getInt("touch_scale", 100) / 100.0f));
 
         mGridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         mGridPaint.setColor(Color.argb(45, 255, 255, 255));
@@ -70,7 +81,7 @@ public class ControlLayoutEditorView extends View {
         mButtonStrokePaint.setStrokeWidth(3);
 
         mHighlightStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        mHighlightStrokePaint.setColor(Color.argb(255, 255, 185, 20)); // Vivid Gold/Amber
+        mHighlightStrokePaint.setColor(Color.argb(235, 220, 220, 220));
         mHighlightStrokePaint.setStyle(Paint.Style.STROKE);
         mHighlightStrokePaint.setStrokeWidth(6);
 
@@ -84,7 +95,7 @@ public class ControlLayoutEditorView extends View {
         mInfoBadgePaint.setStyle(Paint.Style.FILL);
 
         mInfoTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        mInfoTextPaint.setColor(Color.argb(255, 255, 185, 20));
+        mInfoTextPaint.setColor(Color.argb(255, 235, 235, 235));
         mInfoTextPaint.setTextAlign(Paint.Align.CENTER);
         mInfoTextPaint.setTextSize(26);
         mInfoTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
@@ -125,10 +136,11 @@ public class ControlLayoutEditorView extends View {
 
                 // 1. Check if hit buttons (reverse order so top-drawn buttons get priority)
                 for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {
+                    if (!mShowDetector && "detector".equals(entry.getKey())) continue;
                     TouchLayoutConfig.ButtonPos bp = entry.getValue();
                     float bx = bp.relX * w;
                     float by = bp.relY * h;
-                    float br = bp.relRadius * h;
+                    float br = bp.relRadius * h * mPreviewScale;
 
                     float dist = (float) Math.hypot(x - bx, y - by);
                     if (dist <= br * 1.25f) {
@@ -147,7 +159,7 @@ public class ControlLayoutEditorView extends View {
                 // 2. Check if hit joystick
                 float jx = mLayout.joyRelX * w;
                 float jy = mLayout.joyRelY * h;
-                float jr = mLayout.joyRelRadius * h;
+                float jr = mLayout.joyRelRadius * h * mPreviewScale;
                 float jDist = (float) Math.hypot(x - jx, y - jy);
                 if (jDist <= jr * 1.25f) {
                     mDraggingJoy = true;
@@ -169,7 +181,7 @@ public class ControlLayoutEditorView extends View {
                     if (bp != null) {
                         float targetX = x - mTouchOffsetX;
                         float targetY = y - mTouchOffsetY;
-                        float br = bp.relRadius * h;
+                        float br = bp.relRadius * h * mPreviewScale;
 
                         // Clamp inside screen bounds
                         targetX = Math.max(br, Math.min(w - br, targetX));
@@ -182,7 +194,7 @@ public class ControlLayoutEditorView extends View {
                 } else if (mDraggingJoy) {
                     float targetX = x - mTouchOffsetX;
                     float targetY = y - mTouchOffsetY;
-                    float jr = mLayout.joyRelRadius * h;
+                    float jr = mLayout.joyRelRadius * h * mPreviewScale;
 
                     targetX = Math.max(jr, Math.min(w - jr, targetX));
                     targetY = Math.max(jr, Math.min(h - jr, targetY));
@@ -276,74 +288,34 @@ public class ControlLayoutEditorView extends View {
         int h = getHeight();
         if (w <= 0 || h <= 0 || mLayout == null) return;
 
-        // 1. Draw helper grid lines (center vertical and horizontal)
+        // Editing grid does not affect the saved layout coordinates.
         canvas.drawLine(w * 0.5f, 0, w * 0.5f, h, mGridPaint);
         canvas.drawLine(0, h * 0.5f, w, h * 0.5f, mGridPaint);
         canvas.drawLine(w * 0.25f, 0, w * 0.25f, h, mGridPaint);
         canvas.drawLine(w * 0.75f, 0, w * 0.75f, h, mGridPaint);
 
-        // 2. Draw Movement Joystick
         float jx = mLayout.joyRelX * w;
         float jy = mLayout.joyRelY * h;
-        float jr = mLayout.joyRelRadius * h;
-        canvas.drawCircle(jx, jy, jr, mDraggingJoy ? mHighlightStrokePaint : mJoyBasePaint);
-        canvas.drawCircle(jx, jy, jr * 0.45f, mJoyThumbPaint);
-
-        mTextPaint.setTextSize(jr * 0.28f);
-        float joyTextY = jy - ((mTextPaint.descent() + mTextPaint.ascent()) / 2);
-        canvas.drawText("MOVE", jx, joyTextY, mTextPaint);
-
-        // 3. Draw All Buttons
-        for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {
-            String id = entry.getKey();
-            TouchLayoutConfig.ButtonPos bp = entry.getValue();
-
-            float bx = bp.relX * w;
-            float by = bp.relY * h;
-            float br = bp.relRadius * h;
-            mTempRect.set(bx - br, by - br, bx + br, by + br);
-
-            boolean isSelected = id.equals(mDraggedId);
-            float cornerRadius = br * 0.56f;
-
-            // Set specific colors for button categories
-            if ("lmb_main".equals(id) || "lmb_left".equals(id)) {
-                mButtonPaint.setColor(Color.argb(180, 65, 38, 12));
-                mButtonStrokePaint.setColor(Color.argb(240, 255, 160, 20));
-            } else if ("rmb_main".equals(id)) {
-                mButtonPaint.setColor(Color.argb(180, 12, 45, 65));
-                mButtonStrokePaint.setColor(Color.argb(240, 0, 195, 225));
-            } else if ("medkit".equals(id)) {
-                mButtonPaint.setColor(Color.argb(190, 75, 15, 15));
-                mButtonStrokePaint.setColor(Color.argb(240, 255, 65, 65));
-            } else if ("bandage".equals(id)) {
-                mButtonPaint.setColor(Color.argb(190, 15, 60, 55));
-                mButtonStrokePaint.setColor(Color.argb(240, 45, 215, 180));
-            } else if ("q".equals(id) || "e".equals(id)) {
-                mButtonPaint.setColor(Color.argb(190, 48, 25, 65));
-                mButtonStrokePaint.setColor(Color.argb(240, 180, 105, 245));
-            } else if (id.startsWith("wpn_") || "ammo".equals(id) || "gl".equals(id)) {
-                mButtonPaint.setColor(Color.argb(190, 24, 24, 28));
-                mButtonStrokePaint.setColor(Color.argb(220, 240, 170, 40));
-            } else if ("detector".equals(id)) {
-                mButtonPaint.setColor(Color.argb(190, 30, 55, 20));
-                mButtonStrokePaint.setColor(Color.argb(240, 150, 230, 60));
-            } else {
-                mButtonPaint.setColor(Color.argb(170, 30, 30, 30));
-                mButtonStrokePaint.setColor(Color.argb(200, 200, 200, 200));
-            }
-
-            canvas.drawRoundRect(mTempRect, cornerRadius, cornerRadius, mButtonPaint);
-            canvas.drawRoundRect(mTempRect, cornerRadius, cornerRadius, isSelected ? mHighlightStrokePaint : mButtonStrokePaint);
-
-            String shortLabel = getButtonShortLabel(id);
-            float fontSize = br * (shortLabel.length() > 4 ? 0.45f : (shortLabel.length() > 2 ? 0.60f : 0.80f));
-            mTextPaint.setTextSize(fontSize);
-            float textY = by - ((mTextPaint.descent() + mTextPaint.ascent()) / 2);
-            canvas.drawText(shortLabel, bx, textY, mTextPaint);
+        float jr = mLayout.joyRelRadius * h * mPreviewScale;
+        mControlGraphics.drawJoystick(canvas, jx, jy, jr, jx, jy, 0.85f);
+        if (mDraggingJoy) {
+            mControlGraphics.drawHighlight(canvas, jx, jy, jr, 1.0f);
         }
 
-        // 4. Draw Selected Badge Info at top center
+        // Exact same icon mapping and rendering as the in-game overlay.
+        for (Map.Entry<String, TouchLayoutConfig.ButtonPos> entry : mLayout.buttons.entrySet()) {
+            String id = entry.getKey();
+            if (!mShowDetector && "detector".equals(id)) continue;
+            TouchLayoutConfig.ButtonPos bp = entry.getValue();
+            float bx = bp.relX * w;
+            float by = bp.relY * h;
+            float br = bp.relRadius * h * mPreviewScale;
+            mTempRect.set(bx - br, by - br, bx + br, by + br);
+            boolean selected = id.equals(mDraggedId);
+            mControlGraphics.drawButton(canvas, id, getButtonShortLabel(id),
+                    mTempRect, selected, 0.85f);
+        }
+
         if (mSelectedButtonName != null) {
             String info = "Moving: " + mSelectedButtonName;
             float textWidth = mInfoTextPaint.measureText(info);
@@ -351,7 +323,8 @@ public class ControlLayoutEditorView extends View {
             float badgeH = 46;
             float badgeX = (w - badgeW) / 2.0f;
             float badgeY = 16;
-            RectF badgeRect = new RectF(badgeX, badgeY, badgeX + badgeW, badgeY + badgeH);
+            RectF badgeRect = new RectF(badgeX, badgeY,
+                    badgeX + badgeW, badgeY + badgeH);
             canvas.drawRoundRect(badgeRect, 14, 14, mInfoBadgePaint);
             canvas.drawRoundRect(badgeRect, 14, 14, mHighlightStrokePaint);
             canvas.drawText(info, w / 2.0f, badgeY + 32, mInfoTextPaint);

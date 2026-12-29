@@ -448,8 +448,8 @@ public class LauncherActivity extends AppCompatActivity {
         // The launcher home is an independent lower-left overlay. The two
         // settings columns retain their original large-screen proportions.
         if (getResources().getConfiguration().smallestScreenWidthDp >= 600) {
-            setLauncherColumnWeight(mLauncherHero, showSettings ? 0.265f : 0.70f);
-            setLauncherColumnWeight(mLauncherPageContainer, showSettings ? 0.735f : 0.30f);
+            setLauncherColumnWeight(mLauncherHero, showSettings ? 0.09f : 0.70f);
+            setLauncherColumnWeight(mLauncherPageContainer, showSettings ? 0.91f : 0.30f);
         }
     }
 

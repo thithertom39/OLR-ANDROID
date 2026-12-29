@@ -122,6 +122,9 @@ public class TouchOverlayView extends View {
 
     private final Paint mTextPaint;
 
+    private final TouchControlGraphics mControlGraphics;
+
+
     // Joystick state
     private float mJoyBaseX = 0;
     private float mJoyBaseY = 0;
@@ -162,6 +165,7 @@ public class TouchOverlayView extends View {
 
     public TouchOverlayView(Context context) {
         super(context);
+        mControlGraphics = new TouchControlGraphics(context);
 
         mBasePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         mBasePaint.setStyle(Paint.Style.STROKE);
@@ -259,45 +263,21 @@ public class TouchOverlayView extends View {
         mThumbPaint.setColor(Color.argb((int) (a * 0.55f), 255, 255, 255));
         mThumbDotPaint.setColor(Color.argb((int) (a * 0.90f), 255, 255, 255));
 
-        // Default buttons
-        mButtonPaint.setColor(Color.argb((int) (a * 0.50f), 30, 30, 30));
-        mButtonStrokePaint.setColor(Color.argb((int) (a * 0.65f), 200, 200, 200));
-        mButtonPressedPaint.setColor(Color.argb((int) (a * 0.85f), 220, 130, 25));
-
-        // LMB (Fire / Primary Action - Amber Orange)
-        mLkmPaint.setColor(Color.argb((int) (a * 0.60f), 65, 38, 12));
-        mLkmStrokePaint.setColor(Color.argb((int) (a * 0.95f), 255, 160, 20));
-        mLkmPressedPaint.setColor(Color.argb((int) (a * 0.95f), 255, 140, 0));
-
-        // RMB (Aim / Secondary Action - Cyan Blue)
-        mPkmPaint.setColor(Color.argb((int) (a * 0.60f), 12, 45, 65));
-        mPkmStrokePaint.setColor(Color.argb((int) (a * 0.95f), 0, 195, 225));
-        mPkmPressedPaint.setColor(Color.argb((int) (a * 0.95f), 0, 180, 220));
-
-        // Medkit (Crimson Red / Salmon)
-        mMedkitPaint.setColor(Color.argb((int) (a * 0.65f), 75, 15, 15));
-        mMedkitStrokePaint.setColor(Color.argb((int) (a * 0.95f), 255, 65, 65));
-        mMedkitPressedPaint.setColor(Color.argb((int) (a * 0.95f), 230, 30, 30));
-
-        // Bandage (Teal / Cyan)
-        mBandagePaint.setColor(Color.argb((int) (a * 0.65f), 15, 60, 55));
-        mBandageStrokePaint.setColor(Color.argb((int) (a * 0.95f), 45, 215, 180));
-        mBandagePressedPaint.setColor(Color.argb((int) (a * 0.95f), 20, 190, 155));
-
-        // Q/E (Purple / Indigo)
-        mQePaint.setColor(Color.argb((int) (a * 0.60f), 48, 25, 65));
-        mQeStrokePaint.setColor(Color.argb((int) (a * 0.95f), 180, 105, 245));
-        mQePressedPaint.setColor(Color.argb((int) (a * 0.95f), 160, 80, 230));
-
-        // Weapons (Deep Charcoal / Amber Border)
-        mWeaponPaint.setColor(Color.argb((int) (a * 0.55f), 24, 24, 28));
-        mWeaponStrokePaint.setColor(Color.argb((int) (a * 0.85f), 240, 170, 40));
-        mWeaponPressedPaint.setColor(Color.argb((int) (a * 0.90f), 220, 140, 20));
-
-        // Detector (Dark Olive / Lime Border)
-        mDetectorPaint.setColor(Color.argb((int) (a * 0.55f), 30, 55, 20));
-        mDetectorStrokePaint.setColor(Color.argb((int) (a * 0.90f), 150, 230, 60));
-        mDetectorPressedPaint.setColor(Color.argb((int) (a * 0.90f), 120, 200, 40));
+        // Monochrome fallback for controls without an image asset.
+        int fill = Color.argb((int) (a * 0.55f), 28, 28, 28);
+        int border = Color.argb((int) (a * 0.90f), 210, 210, 210);
+        int active = Color.argb((int) (a * 0.85f), 100, 100, 100);
+        Paint[] fills = {mButtonPaint, mLkmPaint, mPkmPaint, mMedkitPaint,
+                mBandagePaint, mQePaint, mWeaponPaint, mDetectorPaint};
+        Paint[] strokes = {mButtonStrokePaint, mLkmStrokePaint, mPkmStrokePaint,
+                mMedkitStrokePaint, mBandageStrokePaint, mQeStrokePaint,
+                mWeaponStrokePaint, mDetectorStrokePaint};
+        Paint[] pressed = {mButtonPressedPaint, mLkmPressedPaint, mPkmPressedPaint,
+                mMedkitPressedPaint, mBandagePressedPaint, mQePressedPaint,
+                mWeaponPressedPaint, mDetectorPressedPaint};
+        for (Paint paint : fills) paint.setColor(fill);
+        for (Paint paint : strokes) paint.setColor(border);
+        for (Paint paint : pressed) paint.setColor(active);
 
         mTextPaint.setColor(Color.argb((int) (a * 0.95f), 255, 255, 255));
     }
@@ -653,64 +633,11 @@ public class TouchOverlayView extends View {
         super.onDraw(canvas);
         if (!mInitialized) return;
 
-        // 1. Draw Movement Joystick
-        canvas.drawCircle(mJoyBaseX, mJoyBaseY, mJoyRadius, mBasePaint);
-        canvas.drawCircle(mJoyThumbX, mJoyThumbY, mJoyRadius * 0.45f, mThumbPaint);
-        canvas.drawCircle(mJoyThumbX, mJoyThumbY, mJoyRadius * 0.15f, mThumbDotPaint);
-
-        // 2. Draw Touch Buttons
+        mControlGraphics.drawJoystick(canvas, mJoyBaseX, mJoyBaseY, mJoyRadius,
+                mJoyThumbX, mJoyThumbY, mOverlayAlpha);
         for (TouchButton btn : mButtons) {
-            float cornerRadius = btn.bounds.width() * 0.28f;
-
-            Paint fillPaint;
-            Paint strokePaint;
-
-            switch (btn.buttonType) {
-                case TYPE_LMB:
-                    fillPaint = btn.isPressed ? mLkmPressedPaint : mLkmPaint;
-                    strokePaint = mLkmStrokePaint;
-                    break;
-                case TYPE_RMB:
-                    fillPaint = btn.isPressed ? mPkmPressedPaint : mPkmPaint;
-                    strokePaint = mPkmStrokePaint;
-                    break;
-                case TYPE_MEDKIT:
-                    fillPaint = btn.isPressed ? mMedkitPressedPaint : mMedkitPaint;
-                    strokePaint = mMedkitStrokePaint;
-                    break;
-                case TYPE_BANDAGE:
-                    fillPaint = btn.isPressed ? mBandagePressedPaint : mBandagePaint;
-                    strokePaint = mBandageStrokePaint;
-                    break;
-                case TYPE_QE:
-                    fillPaint = btn.isPressed ? mQePressedPaint : mQePaint;
-                    strokePaint = mQeStrokePaint;
-                    break;
-                case TYPE_WEAPON:
-                    fillPaint = btn.isPressed ? mWeaponPressedPaint : mWeaponPaint;
-                    strokePaint = mWeaponStrokePaint;
-                    break;
-                case TYPE_DETECTOR:
-                    fillPaint = btn.isPressed ? mDetectorPressedPaint : mDetectorPaint;
-                    strokePaint = mDetectorStrokePaint;
-                    break;
-                default:
-                    fillPaint = btn.isPressed ? mButtonPressedPaint : mButtonPaint;
-                    strokePaint = mButtonStrokePaint;
-                    break;
-            }
-
-            // Fill
-            canvas.drawRoundRect(btn.bounds, cornerRadius, cornerRadius, fillPaint);
-            // Stroke
-            canvas.drawRoundRect(btn.bounds, cornerRadius, cornerRadius, strokePaint);
-
-            // Text Label
-            float fontSize = btn.bounds.height() * (btn.label.length() > 6 ? 0.22f : (btn.label.length() > 4 ? 0.26f : (btn.label.length() > 2 ? 0.32f : 0.40f)));
-            mTextPaint.setTextSize(fontSize);
-
-            float textY = btn.bounds.centerY() - ((mTextPaint.descent() + mTextPaint.ascent()) / 2);
-            canvas.drawText(btn.label, btn.bounds.centerX(), textY, mTextPaint);
+            mControlGraphics.drawButton(canvas, btn.id, btn.label,
+                    btn.bounds, btn.isPressed, mOverlayAlpha);
         }
     }
 }
