@@ -269,7 +269,7 @@ namespace detail
 		if(Format == gli::FORMAT_UNDEFINED)
 			return texture();
 
-		size_t const MipMapCount = (Header.Flags & detail::DDSD_MIPMAPCOUNT) ? Header.MipMapLevels : 1;
+		size_t MipMapCount = (Header.Flags & detail::DDSD_MIPMAPCOUNT) ? Header.MipMapLevels : 1;
 		size_t FaceCount = 1;
 		if(Header.CubemapFlags & detail::DDSCAPS2_CUBEMAP)
 			FaceCount = int(glm::bitCount(Header.CubemapFlags & detail::DDSCAPS2_CUBEMAP_ALLFACES));
@@ -282,6 +282,14 @@ namespace detail
 
 		const size_t LayerCount = std::max<texture::size_type>(Header10.ArraySize, 1);
 		const target Target = detail::get_target(Header, Header10);
+		// Legacy OLR effects/light.dds sets DDSD_MIPMAPCOUNT with zero levels.
+		// Recover only an unambiguous, tightly packed single BGRA surface.
+		if(!MipMapCount && Target == TARGET_2D && LayerCount == 1 && FaceCount == 1 &&
+			Format == FORMAT_BGRA8_UNORM_PACK8 && Header.Width && Header.Height &&
+			(Header.Flags & detail::DDSD_LINEARSIZE) && !(Header.Flags & detail::DDSD_PITCH) &&
+			Header.Pitch == Size - Offset && Header.Pitch % Header.Height == 0 &&
+			std::uint64_t(Header.Width) * 4 == Header.Pitch / Header.Height)
+			MipMapCount = 1;
 		const size_t MaxExtent = (size_t{1} << texture::max_mip_levels) - 1;
 		if(!Header.Width || !Header.Height || !DepthCount || !FaceCount || !MipMapCount ||
 			Header.Width > MaxExtent || Header.Height > MaxExtent || DepthCount > MaxExtent ||
